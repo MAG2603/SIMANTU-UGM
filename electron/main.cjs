@@ -101,6 +101,12 @@ function publishUpdaterStatus(type, message, extra = {}) {
 }
 
 async function checkForUpdatesNow() {
+  if (process.windowsStore) {
+    const message = "Pembaruan aplikasi dikelola otomatis oleh Microsoft Store.";
+    publishUpdaterStatus("not-available", message);
+    return { ok: true, message };
+  }
+
   if (!app.isPackaged) {
     const message = "Auto-update hanya aktif pada aplikasi yang sudah di-install.";
     publishUpdaterStatus("disabled", message);
@@ -153,7 +159,7 @@ function installUpdateNow() {
 }
 
 function setupAutoUpdater() {
-  if (updaterInitialized || !app.isPackaged) return;
+  if (updaterInitialized || !app.isPackaged || process.windowsStore) return;
 
   const updater = getAutoUpdater();
   if (!updater) {

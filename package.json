@@ -18,6 +18,7 @@
     "prebuild": "node update-app-version.cjs",
     "prebuild:images": "node build/generate-installer-images.cjs",
     "package": "npm run prebuild:images && npm run build && electron-builder --win --publish never",
+    "package:msix": "npm run build && electron-builder --win appx --publish never",
     "package:mac": "npm run build && electron-builder --mac --publish never",
     "package:linux": "npm run build && electron-builder --linux --publish never",
     "package:all": "npm run prebuild:images && npm run build && electron-builder --win --mac --linux --publish never",
@@ -120,6 +121,20 @@
       "displayLanguageSelector": false,
       "artifactName": "SIMANTU-Setup-${version}.${ext}",
       "uninstallDisplayName": "SIMANTU - Sistem Informasi Pengumuman Terpadu"
+    },
+    "appx": {
+      "applicationId": "SIMANTUUGM",
+      "identityName": "MAG26.SIMANTUUGM",
+      "publisher": "CN=A2257891-F89D-4630-A379-34CF8E7B1598",
+      "publisherDisplayName": "MAG26",
+      "displayName": "SIMANTU UGM",
+      "backgroundColor": "#004175",
+      "showNameOnTiles": true,
+      "languages": [
+        "id-ID",
+        "en-US"
+      ],
+      "artifactName": "SIMANTU-UGM-${version}.appx"
     },
     "asar": true,
     "asarUnpack": [
