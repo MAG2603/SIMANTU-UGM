@@ -26,40 +26,45 @@ export async function registerRoutes(
       .replace(/\bWIB\b/gi, lang === 'en' ? "W I B" : "Waktu Indonesia Barat");
   }
 
-  function triggerAnnouncementPreCache(ann: { contentId: string; contentEn?: string; voice?: string }) {
-    setImmediate(async () => {
-      try {
-        const voicePair = ann.voice || "Pria/Pria";
-        const [vId, vEn] = voicePair.split("/");
-        const idVoiceKey = vId === "Wanita" ? "fr-FR-VivienneMultilingualNeural" : "id-ID-ArdiNeural";
-        const enVoiceKey = vEn === "Wanita" ? "en-US-AvaMultilingualNeural" : "en-US-AndrewMultilingualNeural";
+  async function preCacheAnnouncement(ann: { contentId: string; contentEn?: string; voice?: string }) {
+    try {
+      const voicePair = ann.voice || "Pria/Pria";
+      const [vId, vEn] = voicePair.split("/");
+      const idVoiceKey = vId === "Wanita" ? VOICE_PRESETS["Wanita"].id : VOICE_PRESETS["Pria"].id;
+      const enVoiceKey = vEn === "Wanita" ? VOICE_PRESETS["Wanita"].en : VOICE_PRESETS["Pria"].en;
 
-        if (ann.contentId && ann.contentId.trim()) {
-          const textId = applyDefaultSpelling(ann.contentId.trim(), 'id');
-          await synthesizeSpeech(textId, idVoiceKey);
-        }
-        if (ann.contentEn && ann.contentEn.trim()) {
-          const textEn = applyDefaultSpelling(ann.contentEn.trim(), 'en');
-          await synthesizeSpeech(textEn, enVoiceKey);
-        }
-      } catch (e) {
-        console.warn("[TTS Cache] Background pre-cache notice:", e instanceof Error ? e.message : e);
+      if (ann.contentId && ann.contentId.trim()) {
+        const textId = applyDefaultSpelling(ann.contentId.trim(), 'id');
+        await synthesizeSpeech(textId, idVoiceKey, undefined, "id");
       }
+      if (ann.contentEn && ann.contentEn.trim()) {
+        const textEn = applyDefaultSpelling(ann.contentEn.trim(), 'en');
+        await synthesizeSpeech(textEn, enVoiceKey, undefined, "en");
+      }
+    } catch (e) {
+      console.warn("[TTS Cache] Background pre-cache notice:", e instanceof Error ? e.message : e);
+    }
+  }
+
+  function triggerAnnouncementPreCache(ann: { contentId: string; contentEn?: string; voice?: string }) {
+    setImmediate(() => {
+      void preCacheAnnouncement(ann);
     });
   }
 
-  // Warm-up local MP3 cache for existing saved announcements on startup sequentially
+  // Warm-up local MP3 cache for existing saved announcements on startup strictly sequentially
+  // so Edge-TTS is never flooded by concurrent startup WebSocket requests.
   setTimeout(async () => {
     try {
       const list = await storage.getAnnouncements();
       for (const ann of list) {
-        triggerAnnouncementPreCache(ann);
-        await new Promise(r => setTimeout(r, 2000));
+        await preCacheAnnouncement(ann);
+        await new Promise(r => setTimeout(r, 1500));
       }
     } catch {
       // ignore
     }
-  }, 4000);
+  }, 8000);
 
   // --- Announcements ---
   app.get(api.announcements.list.path, async (req, res) => {
@@ -215,12 +220,13 @@ export async function registerRoutes(
   // Returns MPEG1 L3 binary directly — transcoded from MPEG2 L3 to be compatible
   // with Electron/Chromium's FFmpeg build (which only supports MPEG1 L3).
   app.post(api.tts.synthesize.path, async (req, res) => {
-    const { text, voice, engine } = req.body;
+    const { text, voice, engine, lang } = req.body;
     if (!text || typeof text !== "string" || !voice || typeof voice !== "string") {
       return res.status(400).json({ message: "text and voice are required" });
     }
+    const rootLang = lang === "en" || lang === "id" ? lang : undefined;
     try {
-      const result = await synthesizeSpeech(text, voice, engine);
+      const result = await synthesizeSpeech(text, voice, engine, rootLang);
       res.setHeader("Content-Type", "audio/mpeg");
       res.setHeader("Content-Length", result.audio.length.toString());
       res.setHeader("X-TTS-Engine-Used", result.engineUsed);

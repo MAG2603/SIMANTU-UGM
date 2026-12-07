@@ -147,8 +147,48 @@ def format_time_words_en(h: int, m: int, period: str = None) -> str:
     else:
         return f"{h_word} {num2words_en_under_60(m)} {p_clean}"
 
+_CYRILLIC_HOMOGLYPHS = {
+    "А": "A", "В": "B", "Е": "E", "Ѕ": "S", "І": "I", "Ј": "J", "К": "K",
+    "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T", "У": "Y", "Х": "X",
+    "а": "a", "е": "e", "ё": "e", "ѕ": "s", "і": "i", "ј": "j",
+    "о": "o", "р": "p", "с": "c", "у": "y", "х": "x",
+}
+
+
+def sanitize_to_latin_speech(text: str) -> str:
+    """Konversi homoglyph Cyrillic ke Latin dan hapus aksara non-ID/EN (Rusia/Cina/dll.)."""
+    if not text:
+        return ""
+    tokens = re.split(r"(\s+)", text)
+    out = []
+    for tok in tokens:
+        if not tok or tok.isspace():
+            out.append(tok)
+            continue
+        mapped = []
+        dropped_foreign = False
+        for ch in tok:
+            if ch in _CYRILLIC_HOMOGLYPHS:
+                mapped.append(_CYRILLIC_HOMOGLYPHS[ch])
+                continue
+            cp = ord(ch)
+            if cp >= 0x0370 and not (0x2000 <= cp <= 0x206F):
+                dropped_foreign = True
+            else:
+                mapped.append(ch)
+        joined = "".join(mapped)
+        if dropped_foreign and not re.search(r"[A-Za-z0-9]{3,}", joined):
+            out.append("")
+        else:
+            out.append(joined)
+    return re.sub(r"\s{2,}", " ", "".join(out)).strip()
+
+
 def normalize_speech_text(text: str, lang: str = "id") -> str:
     """Normalize raw announcement text into fluent, crystal-clear spoken words."""
+    if not text:
+        return ""
+    text = sanitize_to_latin_speech(text)
     if not text:
         return ""
 
@@ -505,7 +545,9 @@ class SupertonicHandler(BaseHTTPRequestHandler):
 
         raw_text = data.get("input") or data.get("text") or ""
         voice = data.get("voice") or data.get("voice_style") or "M1"
-        lang = data.get("language") or data.get("lang") or "id"
+        raw_lang = str(data.get("language") or data.get("lang") or "id").strip().lower()
+        # Kunci ketat bahasa Supertonic hanya ke 'id' atau 'en' (tidak pernah 'ru', 'zh', 'na', dll.)
+        lang = "en" if raw_lang.startswith("en") else "id"
         try:
             # Default speed 1.0 (calm, clear, natural broadcast pace)
             speed = float(data.get("speed", 1.0))

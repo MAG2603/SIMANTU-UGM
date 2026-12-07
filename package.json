@@ -1,6 +1,6 @@
 {
   "name": "simantu-ugm",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "description": "Sistem Informasi Manajemen Pengumuman Terpadu - Perpustakaan dan Arsip UGM",
   "author": "MAG2603",
   "type": "module",
@@ -17,14 +17,15 @@
     "build": "npm run build:electron",
     "prebuild": "node update-app-version.cjs",
     "prebuild:images": "node build/generate-installer-images.cjs",
-    "package": "npm run prebuild:images && npm run build && electron-builder --win --publish never",
-    "package:msix": "npm run build && electron-builder --win appx --publish never",
+    "prebuild:win-runtime": "node build/prepare-win-runtime.cjs",
+    "package": "npm run prebuild:images && npm run prebuild:win-runtime && npm run build && electron-builder --win --publish never",
+    "package:msix": "npm run prebuild:win-runtime && npm run build && electron-builder --win appx --publish never",
     "package:mac": "npm run build && electron-builder --mac --publish never",
     "package:linux": "npm run build && electron-builder --linux --publish never",
-    "package:all": "npm run prebuild:images && npm run build && electron-builder --win --mac --linux --publish never",
-    "release:win": "npm run prebuild:images && npm run build && electron-builder --win --publish always",
+    "package:all": "npm run prebuild:images && npm run prebuild:win-runtime && npm run build && electron-builder --win --mac --linux --publish never",
+    "release:win": "npm run prebuild:images && npm run prebuild:win-runtime && npm run build && electron-builder --win --publish always",
     "check": "tsc",
-    "publish": "npm run prebuild:images && npm run build && electron-builder --win --publish always"
+    "publish": "npm run prebuild:images && npm run prebuild:win-runtime && npm run build && electron-builder --win --publish always"
   },
   "build": {
     "appId": "com.ugm.simantu",
@@ -66,7 +67,16 @@
         "nsis"
       ],
       "icon": "client/public/logo_aplikasi.ico",
-      "requestedExecutionLevel": "asInvoker"
+      "requestedExecutionLevel": "asInvoker",
+      "extraFiles": [
+        {
+          "from": "build/win-runtime",
+          "to": ".",
+          "filter": [
+            "*.dll"
+          ]
+        }
+      ]
     },
     "mac": {
       "target": [

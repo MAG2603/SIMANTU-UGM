@@ -6,7 +6,7 @@ import crypto from "crypto";
 import os from "os";
 import { URL } from "url";
 import { createRequire } from "module";
-import { synthesizeSupertonicNativeWav, findSupertonicModelDir } from "./supertonicNode";
+import { synthesizeSupertonicNativeWav, sanitizeToLatinSpeech, probeSupertonicNative } from "./supertonicNode";
 
 export function resolveEnvWritePath(): string {
   if (process.env.SIMANTU_DATA_DIR && process.env.SIMANTU_DATA_DIR.trim()) {
@@ -50,8 +50,12 @@ function getTtsCacheDir(): string {
   return cacheDir;
 }
 
-function getCacheKey(text: string, voiceId: string, engine = "edge"): string {
-  const isFemale = /gadis|vivienne|ava|wanita|female|f[1-9]/i.test(voiceId);
+function isFemaleVoice(voiceId: string): boolean {
+  return /gadis|vivienne|ava|emma|thalita|wanita|female|f[1-9]/i.test(voiceId);
+}
+
+function getCacheKey(text: string, voiceId: string, engine = "edge", rootLang?: "id" | "en"): string {
+  const isFemale = isFemaleVoice(voiceId);
   const variant = engine === "supertonic" ? (isFemale ? getSupertonicVoiceFemale() : getSupertonicVoiceMale()) : "";
   // Sertakan kecepatan bicara Supertonic agar perubahan kecepatan tidak memakai audio cache lama.
   // Kecepatan default (1.0) tidak diberi sufiks sehingga cache yang sudah ada tetap valid.
@@ -63,14 +67,15 @@ function getCacheKey(text: string, voiceId: string, engine = "edge"): string {
       speedKey = `-s${sId}_${sEn}`;
     }
   }
-  const engineKey = `${engine}-v11${variant ? `-${variant}` : ""}${speedKey}`;
+  const langKey = rootLang === "id" && voiceId.startsWith("en-") ? "-id" : "";
+  const engineKey = `${engine}-v12${variant ? `-${variant}` : ""}${speedKey}${langKey}`;
   return crypto.createHash("sha256").update(`${engineKey}:::${voiceId}:::${text.trim()}`).digest("hex");
 }
 
-export function getCachedAudio(text: string, voiceId: string, engine = "edge"): Buffer | null {
+export function getCachedAudio(text: string, voiceId: string, engine = "edge", rootLang?: "id" | "en"): Buffer | null {
   try {
     const cacheDir = getTtsCacheDir();
-    const filePath = path.join(cacheDir, `${getCacheKey(text, voiceId, engine)}.mp3`);
+    const filePath = path.join(cacheDir, `${getCacheKey(text, voiceId, engine, rootLang)}.mp3`);
     if (fs.existsSync(filePath)) {
       const buf = fs.readFileSync(filePath);
       if (buf.length > 0) return buf;
@@ -81,10 +86,10 @@ export function getCachedAudio(text: string, voiceId: string, engine = "edge"): 
   return null;
 }
 
-export function saveCachedAudio(text: string, voiceId: string, buffer: Buffer, engine = "edge"): void {
+export function saveCachedAudio(text: string, voiceId: string, buffer: Buffer, engine = "edge", rootLang?: "id" | "en"): void {
   try {
     const cacheDir = getTtsCacheDir();
-    const filePath = path.join(cacheDir, `${getCacheKey(text, voiceId, engine)}.mp3`);
+    const filePath = path.join(cacheDir, `${getCacheKey(text, voiceId, engine, rootLang)}.mp3`);
     fs.writeFileSync(filePath, buffer);
   } catch (err) {
     console.warn("[TTS Cache] Gagal menyimpan cache:", err);
@@ -130,7 +135,7 @@ const ffmpegBin = resolveFfmpegPath();
 
 export const VOICE_PRESETS: Record<string, { id: string; en: string }> = {
   "Pria": { id: "id-ID-ArdiNeural", en: "en-US-AndrewMultilingualNeural" },
-  "Wanita": { id: "fr-FR-VivienneMultilingualNeural", en: "en-US-AvaMultilingualNeural" },
+  "Wanita": { id: "en-US-EmmaMultilingualNeural", en: "en-US-AvaMultilingualNeural" },
 };
 
 // msedge-tts produces MPEG2 Layer3 @ 24kHz which Chromium's decodeAudioData cannot decode.
@@ -149,8 +154,9 @@ function transcodeToMpeg1(mpeg2Buffer: Buffer): Buffer {
 }
 
 // msedge-tts fails to produce audio for long texts (WebSocket stream comes empty).
-// Split text into smaller chunks at sentence/paragraph boundaries (max ~250 chars each).
-function splitTextChunks(text: string, maxLen = 250): string[] {
+// Keep chunks around ~280 chars for fast, reliable WebSocket responses, and merge
+// very short trailing fragments so multilingual voices keep full sentence context.
+function splitTextChunks(text: string, maxLen = 280): string[] {
   if (text.length <= maxLen) return [text];
   const chunks: string[] = [];
   // Split on paragraph breaks first, then sentences
@@ -182,7 +188,16 @@ function splitTextChunks(text: string, maxLen = 250): string[] {
     if (current) { chunks.push(current.trim()); current = ""; }
   }
   if (current) chunks.push(current.trim());
-  return chunks.filter(c => c.length > 0);
+  const nonEmpty = chunks.filter(c => c.length > 0);
+  if (nonEmpty.length > 1) {
+    const last = nonEmpty[nonEmpty.length - 1];
+    const prev = nonEmpty[nonEmpty.length - 2];
+    if (last.length < 40 && prev.length + 1 + last.length <= maxLen + 40) {
+      nonEmpty[nonEmpty.length - 2] = `${prev} ${last}`;
+      nonEmpty.pop();
+    }
+  }
+  return nonEmpty;
 }
 
 // msedge-tts uses SSML internally; XML special chars must be escaped to avoid empty stream.
@@ -210,6 +225,8 @@ const ID_TO_EN_VOICE: Record<string, string> = {
   // Prefer multilingual EN voices to reduce timbre jump from the main announcement voice.
   "id-ID-ArdiNeural": "en-US-AndrewMultilingualNeural",
   "id-ID-GadisNeural": "en-US-AvaMultilingualNeural",
+  "en-US-AvaMultilingualNeural": "en-US-AvaMultilingualNeural",
+  "en-US-EmmaMultilingualNeural": "en-US-EmmaMultilingualNeural",
   // Vivienne is multilingual; inline EN should stay on the same base voice for continuity.
   "fr-FR-VivienneMultilingualNeural": "fr-FR-VivienneMultilingualNeural",
 };
@@ -220,10 +237,11 @@ function getEnglishVoice(idVoice: string): string {
 // Map English voice → Indonesian counterpart for inline [id: ...] segments inside EN column
 const EN_TO_ID_VOICE: Record<string, string> = {
   "en-US-AndrewMultilingualNeural": "id-ID-ArdiNeural",
-  "en-US-AvaMultilingualNeural": "fr-FR-VivienneMultilingualNeural",
+  "en-US-AvaMultilingualNeural": "en-US-EmmaMultilingualNeural",
+  "en-US-EmmaMultilingualNeural": "en-US-EmmaMultilingualNeural",
   "en-US-GuyNeural": "id-ID-ArdiNeural",
-  "en-US-JennyNeural": "fr-FR-VivienneMultilingualNeural",
-  "en-US-AriaNeural": "fr-FR-VivienneMultilingualNeural",
+  "en-US-JennyNeural": "en-US-EmmaMultilingualNeural",
+  "en-US-AriaNeural": "en-US-EmmaMultilingualNeural",
 };
 function getIndonesianVoice(enVoice: string): string {
   return EN_TO_ID_VOICE[enVoice] ?? "id-ID-ArdiNeural";
@@ -346,10 +364,11 @@ function timeToWordsEn(h: number, m: number, period?: string): string {
 }
 
 export function normalizeSpeechText(text: string, isEnglish: boolean): string {
-  if (!text || !text.trim()) return "";
+  const cleanInput = sanitizeToLatinSpeech(text);
+  if (!cleanInput || !cleanInput.trim()) return "";
 
   if (isEnglish) {
-    let res = text
+    let res = cleanInput
       .replace(/\s*&\s*/g, " and ");
 
     // 1. Time range with AM/PM: 8:00 AM - 5:00 PM or 8:00 AM to 5:00 PM
@@ -401,7 +420,7 @@ export function normalizeSpeechText(text: string, isEnglish: boolean): string {
       .replace(/\bL5\b/gi, "Level Five");
   }
 
-  let res = text;
+  let res = cleanInput;
 
   // 1. Clean up slashes, symbols, and conjunctions
   res = res
@@ -578,11 +597,14 @@ function segmentByLanguage(text: string): Segment[] {
 // - EN inline in ID text: close to ID pacing so switch sounds less abrupt
 // - EN root (full English textarea): moderately slow for intelligibility
 const SPEECH_PROSODY_ID = { rate: "-20%", pitch: "+0Hz", volume: "+0%" };
+const SPEECH_PROSODY_ID_MULTILINGUAL = { rate: "-5%", pitch: "+0Hz", volume: "+0%" };
 const SPEECH_PROSODY_EN_INLINE = { rate: "-15%", pitch: "+0Hz", volume: "+0%" };
 const SPEECH_PROSODY_EN_ROOT = { rate: "-12%", pitch: "+0Hz", volume: "+0%" };
 
-function pickProsody(isEnglish: boolean, rootIsEnglish: boolean): { rate: string; pitch: string; volume: string } {
-  if (!isEnglish) return SPEECH_PROSODY_ID;
+function pickProsody(isEnglish: boolean, rootIsEnglish: boolean, segVoice = ""): { rate: string; pitch: string; volume: string } {
+  if (!isEnglish) {
+    return /EmmaMultilingualNeural/i.test(segVoice) ? SPEECH_PROSODY_ID_MULTILINGUAL : SPEECH_PROSODY_ID;
+  }
   return rootIsEnglish ? SPEECH_PROSODY_EN_ROOT : SPEECH_PROSODY_EN_INLINE;
 }
 
@@ -990,7 +1012,7 @@ async function synthesizeEdgeNodeModern(
   voiceId: string,
   isEnglish = false,
   prosody: { rate: string; pitch: string; volume: string } = SPEECH_PROSODY_ID,
-  timeoutMs = 15000
+  timeoutMs = 25000
 ): Promise<Buffer> {
   const connId = crypto.randomBytes(16).toString("hex");
   const token = generateSecMsGecV2Token();
@@ -1013,7 +1035,9 @@ async function synthesizeEdgeNodeModern(
     let ws: WebSocket;
     try {
       ws = new WebSocket(url, {
+        perMessageDeflate: true,
         origin: "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold",
+        handshakeTimeout: 10000,
         headers: {
           Pragma: "no-cache",
           "Cache-Control": "no-cache",
@@ -1057,7 +1081,7 @@ async function synthesizeEdgeNodeModern(
         `X-Timestamp:${ts}\r\n` +
           `Content-Type:application/json; charset=utf-8\r\n` +
           `Path:speech.config\r\n\r\n` +
-          `{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r\n`
+          `{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"true","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r\n`
       );
 
       const reqId = crypto.randomBytes(16).toString("hex");
@@ -1066,8 +1090,9 @@ async function synthesizeEdgeNodeModern(
       const rate = prosody.rate || "+0%";
       const pitch = prosody.pitch || "+0Hz";
       const volume = normalizeEdgeVolume(prosody.volume);
+      const speakLang = isEnglish ? "en-US" : "id-ID";
       const ssml =
-        `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>` +
+        `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${speakLang}'>` +
         `<voice name='${fullVoice}'>` +
         `<prosody pitch='${pitch}' rate='${rate}' volume='${volume}'>${safeText}</prosody>` +
         `</voice></speak>`;
@@ -1120,26 +1145,52 @@ async function synthesizeEdgeNodeModern(
   });
 }
 
+// Cadangan suara Edge-TTS dengan bahasa & gender sama jika endpoint voice tertentu
+// di server Microsoft sedang tidak stabil (mis. code 1006 / empty stream).
+const EDGE_VOICE_FAILOVER: Record<string, string[]> = {
+  "en-US-AndrewMultilingualNeural": ["en-US-BrianMultilingualNeural", "en-US-GuyNeural"],
+  "en-US-AvaMultilingualNeural": ["en-US-EmmaMultilingualNeural", "en-US-JennyNeural"],
+  "en-US-EmmaMultilingualNeural": ["en-US-AvaMultilingualNeural", "id-ID-GadisNeural"],
+};
+
 async function synthesizeEdgeNodeModernWithRetry(
   text: string,
   voiceId: string,
   isEnglish = false,
   prosody: { rate: string; pitch: string; volume: string } = SPEECH_PROSODY_ID
 ): Promise<Buffer> {
+  const backups = EDGE_VOICE_FAILOVER[voiceId] || [];
+  const primaryAttempts = backups.length > 0 ? 2 : 3;
   let lastErr: unknown;
-  for (let attempt = 1; attempt <= 3; attempt++) {
+
+  for (let attempt = 1; attempt <= primaryAttempts; attempt++) {
     try {
       return await synthesizeEdgeNodeModern(text, voiceId, isEnglish, prosody);
     } catch (err: any) {
       lastErr = err;
       const errStr = String(err?.message || err);
+      // Jika benar-benar offline/DNS error, jangan buang waktu retry berulang
+      if (/ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH/i.test(errStr)) {
+        throw err;
+      }
       const is403 = errStr.includes("403");
       const is429 = errStr.includes("429");
-      const delayMs = is403 ? 200 : is429 ? 1000 * attempt : 500;
-      console.warn(`[TTS Node Modern] Attempt ${attempt} failed (${errStr}). Retrying in ${delayMs}ms...`);
+      const delayMs = is403 ? 200 : is429 ? 1000 * attempt : 400 * attempt;
+      console.warn(`[TTS Node Modern] ${voiceId} attempt ${attempt} gagal (${errStr}). Retry ${delayMs}ms...`);
       await new Promise(r => setTimeout(r, delayMs));
     }
   }
+
+  for (const backupVoice of backups) {
+    try {
+      console.warn(`[TTS Node Modern] ${voiceId} tidak stabil, beralih cepat ke suara Edge cadangan: ${backupVoice}`);
+      return await synthesizeEdgeNodeModern(text, backupVoice, isEnglish, prosody);
+    } catch (backupErr: any) {
+      lastErr = backupErr;
+      console.warn(`[TTS Node Modern] Cadangan ${backupVoice} gagal: ${backupErr?.message || backupErr}`);
+    }
+  }
+
   throw lastErr;
 }
 
@@ -1319,7 +1370,7 @@ export async function synthesizeSupertonicTts(
     if (directMatch) {
       voiceStyle = directMatch[1].toUpperCase();
     } else {
-      const isFemale = /gadis|vivienne|ava|wanita|female|f[1-9]/i.test(voiceId);
+      const isFemale = isFemaleVoice(voiceId);
       voiceStyle = isFemale ? getSupertonicVoiceFemale() : getSupertonicVoiceMale();
     }
   }
@@ -1327,18 +1378,25 @@ export async function synthesizeSupertonicTts(
   const effectiveSpeed =
     speedOverride !== undefined ? clampSupertonicSpeed(speedOverride) : getSupertonicSpeed(isEnglish);
 
+  let nativeErrMsg = "";
+
   // 1. Primary: Built-in Native Node.js ONNX Runtime (100% bundled in .exe, zero Python required!)
-  if (findSupertonicModelDir()) {
+  const probe = probeSupertonicNative();
+  if (probe.ready) {
     try {
       const wavBuf = await synthesizeSupertonicNativeWav(text, voiceStyle, isEnglish, effectiveSpeed);
       if (wavBuf && wavBuf.length > 0) {
         return outputFormat === "wav" ? wavBuf : transcodeToMpeg1(wavBuf);
       }
     } catch (nativeErr: any) {
+      nativeErrMsg = nativeErr?.message || String(nativeErr);
       console.warn(
-        `[TTS] Native Supertonic 3 ONNX gagal (${nativeErr?.message || nativeErr}), mencoba local endpoint fallback...`
+        `[TTS] Native Supertonic 3 ONNX gagal (${nativeErrMsg}), mencoba local endpoint fallback...`
       );
     }
+  } else if (probe.modelDir && probe.error) {
+    nativeErrMsg = probe.error;
+    console.warn(`[TTS] Native Supertonic 3 ONNX tidak siap (${nativeErrMsg}), mencoba local endpoint fallback...`);
   }
 
   // 2. Fallback: External / Python HTTP microservice endpoint
@@ -1357,10 +1415,17 @@ export async function synthesizeSupertonicTts(
     response_format: "wav",
   };
 
-  if (outputFormat === "wav") {
-    return fetchAudioFromEndpoint(baseUrl, payload, LOCAL_TTS_TIMEOUT_MS);
+  try {
+    if (outputFormat === "wav") {
+      return await fetchAudioFromEndpoint(baseUrl, payload, LOCAL_TTS_TIMEOUT_MS);
+    }
+    return await synthesizeWithLocalEndpoint(baseUrl, payload, text);
+  } catch (httpErr: any) {
+    if (nativeErrMsg) {
+      throw new Error(`Native Supertonic ONNX gagal: ${nativeErrMsg}`);
+    }
+    throw httpErr;
   }
-  return synthesizeWithLocalEndpoint(baseUrl, payload, text);
 }
 
 // 3. TIER 3: VoxCPM 2 TTS (Expressive Foundation Model local microservice)
@@ -1369,7 +1434,7 @@ export async function synthesizeVoxcpm2Tts(
   voiceId: string,
   isEnglish: boolean
 ): Promise<Buffer> {
-  const isFemale = /gadis|vivienne|ava|wanita|female|f[1-9]/i.test(voiceId);
+  const isFemale = isFemaleVoice(voiceId);
   const voiceStyle = isFemale ? "female" : "male";
   const lang = isEnglish ? "en" : "id";
   const baseUrl = getVoxcpm2Url();
@@ -1388,7 +1453,9 @@ export async function synthesizeVoxcpm2Tts(
 }
 
 
-// 4. TIER 4 FALLBACK: Windows SAPI Offline (strictly restricted to ID/MS/EN voices — never Chinese/foreign defaults)
+// 4. TIER 4 FALLBACK: Windows SAPI Offline (strictly restricted to ID/MS/EN voices — never Chinese/Russian/foreign defaults)
+const FORBIDDEN_SAPI_VOICE_NAME_RE = /Huihui|Kangkang|Yaoyao|Hanhan|Tracy|Danny|Irina|Pavel|Haruka|Ayumi|Ichiro|Heami|Hortense|Julie|Paul|Hedda|Stefan|Katja/i;
+
 export function selectCompatibleSapiVoice(
   voices: ReadonlyArray<{ name: string; culture: string; gender: string }>,
   isEnglish: boolean,
@@ -1398,7 +1465,9 @@ export function selectCompatibleSapiVoice(
   const cultureOrder = isEnglish ? [/^en(-|$)/i] : [/^id(-|$)/i, /^ms(-|$)/i, /^en(-|$)/i];
 
   for (const cultureRe of cultureOrder) {
-    const matchingCulture = voices.filter((v) => cultureRe.test(v.culture));
+    const matchingCulture = voices.filter(
+      (v) => cultureRe.test(v.culture) && !FORBIDDEN_SAPI_VOICE_NAME_RE.test(v.name)
+    );
     if (matchingCulture.length === 0) continue;
 
     const genderMatch = matchingCulture.find((v) => v.gender.toLowerCase() === preferredGender);
@@ -1427,9 +1496,10 @@ function synthesizeWindowsSapi(text: string, isEnglish: boolean, isFemale = fals
     "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;",
     "$voices = @($s.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object { $_.VoiceInfo });",
     `$patterns = if ('${targetLang}' -eq 'en') { @('^en(-|$)') } else { @('^id(-|$)', '^ms(-|$)', '^en(-|$)') };`,
+    "$forbidden = 'Huihui|Kangkang|Yaoyao|Hanhan|Tracy|Danny|Irina|Pavel|Haruka|Ayumi|Ichiro|Heami|Hortense|Julie|Paul|Hedda|Stefan|Katja';",
     "$selected = $null;",
     "foreach ($pat in $patterns) {",
-    "  $cand = @($voices | Where-Object { $_.Culture.Name -match $pat });",
+    "  $cand = @($voices | Where-Object { $_.Culture.Name -match $pat -and $_.Name -notmatch $forbidden });",
     "  if ($cand.Count -gt 0) {",
     `    $g = $cand | Where-Object { $_.Gender.ToString() -eq '${targetGender}' } | Select-Object -First 1;`,
     "    if ($g) { $selected = $g } else { $selected = $cand[0] };",
@@ -1443,6 +1513,11 @@ function synthesizeWindowsSapi(text: string, isEnglish: boolean, isFemale = fals
     "  exit 2;",
     "}",
     "$s.SelectVoice($selected.Name);",
+    "if (-not ($s.Voice.Culture.Name -match '^(id|ms|en)(-|$)') -or ($s.Voice.Name -match $forbidden)) {",
+    "  [Console]::Error.WriteLine(\"SAPI_NO_COMPATIBLE_VOICE: selected mismatch $($s.Voice.Name) [$($s.Voice.Culture.Name)]\");",
+    "  $s.Dispose();",
+    "  exit 3;",
+    "}",
     `$text = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${textB64}'));`,
     `$s.SetOutputToWaveFile('${safeOutPath}');`,
     "$s.Speak($text);",
@@ -1488,7 +1563,7 @@ async function synthesizeChunkWithCascade(
   prosody: { rate: string; pitch: string; volume: string },
   preferredEngine = "edge"
 ): Promise<ChunkSynthesisResult> {
-  const isFemale = /gadis|vivienne|ava|wanita|female|f[1-9]/i.test(segVoice);
+  const isFemale = isFemaleVoice(segVoice);
 
   const tryEdge = async (): Promise<ChunkSynthesisResult | null> => {
     // 1. Primary: Direct Modern Node.js WebSocket with Sec-MS-GEC v2 (Zero Python dependency, works everywhere out-of-the-box!)
@@ -1567,12 +1642,12 @@ async function synthesizeChunkWithCascade(
 
   let attempts: (() => Promise<ChunkSynthesisResult | null> | ChunkSynthesisResult | null)[] = [];
   if (preferredEngine === "supertonic") {
-    attempts = [trySupertonic, tryEdge, tryVoxcpm2, trySapi];
+    attempts = [trySupertonic, tryEdge, trySapi];
   } else if (preferredEngine === "voxcpm2") {
     attempts = [tryVoxcpm2, tryEdge, trySupertonic, trySapi];
   } else {
     // "edge" or "auto"
-    attempts = [tryEdge, trySupertonic, tryVoxcpm2, trySapi];
+    attempts = [tryEdge, trySupertonic, trySapi];
   }
 
   for (const fn of attempts) {
@@ -1592,30 +1667,42 @@ export interface SynthesisResult {
 export async function synthesizeSpeech(
   text: string,
   voiceId: string,
-  preferredEngine = "edge"
+  preferredEngine = "edge",
+  rootLang?: "id" | "en"
 ): Promise<SynthesisResult> {
+  // Pertahankan bahasa asal sebelum preset "Wanita" dipetakan ke suara multilingual en-US
+  const effectiveRootLang: "id" | "en" | undefined =
+    rootLang ?? (/^(?:pria|wanita)/i.test(voiceId) ? "id" : undefined);
+
   // Normalize preset names like "Pria", "Wanita", "Pria/Pria" to valid Azure voice IDs
   if (VOICE_PRESETS[voiceId]) {
-    voiceId = VOICE_PRESETS[voiceId].id;
+    voiceId = effectiveRootLang === "en" ? VOICE_PRESETS[voiceId].en : VOICE_PRESETS[voiceId].id;
   } else if (/^pria/i.test(voiceId)) {
-    voiceId = VOICE_PRESETS["Pria"].id;
+    voiceId = effectiveRootLang === "en" ? VOICE_PRESETS["Pria"].en : VOICE_PRESETS["Pria"].id;
   } else if (/^wanita/i.test(voiceId)) {
-    voiceId = VOICE_PRESETS["Wanita"].id;
+    voiceId = effectiveRootLang === "en" ? VOICE_PRESETS["Wanita"].en : VOICE_PRESETS["Wanita"].id;
+  } else if (!/^(?:id-ID|en-US)-[A-Za-z]+Neural$/i.test(voiceId)) {
+    // Tolak/petakan ulang suara asing lama (mis. fr-FR-Vivienne, zh-CN, ru-RU) ke preset resmi ID/EN
+    const presetKey = isFemaleVoice(voiceId) ? "Wanita" : "Pria";
+    voiceId = effectiveRootLang === "en" ? VOICE_PRESETS[presetKey].en : VOICE_PRESETS[presetKey].id;
   }
 
-  const cached = getCachedAudio(text, voiceId, preferredEngine);
+  // Determine root language from explicit rootLang when provided (needed for multilingual voices like Emma/Ava)
+  const rootIsEnglish = effectiveRootLang ? effectiveRootLang === "en" : voiceId.startsWith("en-");
+  const cacheLang: "id" | "en" = rootIsEnglish ? "en" : "id";
+
+  const cached = getCachedAudio(text, voiceId, preferredEngine, cacheLang);
   if (cached) {
     return { audio: cached, engineUsed: preferredEngine };
   }
 
   let enginePlan = preferredEngine;
   let fallbackReason: string | undefined;
+  let usedFallback = false;
 
   const segments = segmentByLanguage(text);
   const mpeg1Parts: Buffer[] = [];
 
-  // Determine root language from voice ID prefix
-  const rootIsEnglish = voiceId.startsWith("en-");
   let prevLang: "id" | "en" | null = null;
   let actualEngineUsed = enginePlan;
 
@@ -1633,6 +1720,9 @@ export async function synthesizeSpeech(
 
     // Apply speech text normalization (resolves times, numbers, abbreviations into natural words)
     let segText = normalizeSpeechText(seg.text, isEnglish);
+    if (!segText || !/[A-Za-z0-9]/.test(segText)) {
+      continue;
+    }
 
     const currentLang: "id" | "en" = isEnglish ? "en" : "id";
     if (prevLang && prevLang !== currentLang && !/^[\s,.;:!?-]/.test(segText)) {
@@ -1640,7 +1730,7 @@ export async function synthesizeSpeech(
     }
     prevLang = currentLang;
 
-    const prosody = pickProsody(isEnglish, rootIsEnglish);
+    const prosody = pickProsody(isEnglish, rootIsEnglish, segVoice);
 
     // Untuk Supertonic 3: Kirim seluruh teks segmen
     if (enginePlan === "supertonic") {
@@ -1685,6 +1775,9 @@ export async function synthesizeSpeech(
     for (const chunk of textChunks) {
       const chunkResult = await synthesizeChunkWithCascade(chunk, segVoice, isEnglish, prosody, fallbackEngine);
       actualEngineUsed = chunkResult.engineUsed;
+      if (chunkResult.engineUsed !== enginePlan) {
+        usedFallback = true;
+      }
       if (!fallbackReason && enginePlan === "edge" && chunkResult.engineUsed !== "edge") {
         const targetLabel =
           chunkResult.engineUsed === "supertonic"
@@ -1699,10 +1792,14 @@ export async function synthesizeSpeech(
     }
   }
 
+  if (mpeg1Parts.length === 0) {
+    throw new Error("Teks pengumuman tidak memiliki kata yang dapat diucapkan.");
+  }
+
   const mpeg1 = Buffer.concat(mpeg1Parts);
-  // Simpan cache dengan actualEngineUsed agar akurat; jangan cache fallback SAPI
-  if (actualEngineUsed !== "sapi") {
-    saveCachedAudio(text, voiceId, mpeg1, actualEngineUsed);
+  // Simpan cache hanya jika tidak terjadi fallback (mencegah cache tercampur antar-engine/SAPI)
+  if (actualEngineUsed !== "sapi" && !usedFallback && !fallbackReason) {
+    saveCachedAudio(text, voiceId, mpeg1, actualEngineUsed, cacheLang);
   }
 
   return { audio: mpeg1, engineUsed: actualEngineUsed, fallbackReason };

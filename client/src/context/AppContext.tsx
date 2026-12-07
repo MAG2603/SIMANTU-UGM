@@ -5,7 +5,7 @@ import { MusicTrack, getAllMusicTracks, saveMusicTrack, deleteMusicTrack, getMus
 
 const VOICE_PRESETS: Record<string, { id: string; en: string }> = {
   "Pria": { id: "id-ID-ArdiNeural", en: "en-US-AndrewMultilingualNeural" },
-  "Wanita": { id: "fr-FR-VivienneMultilingualNeural", en: "en-US-AvaMultilingualNeural" },
+  "Wanita": { id: "en-US-EmmaMultilingualNeural", en: "en-US-AvaMultilingualNeural" },
 };
 
 export interface SpellingRule {
@@ -446,7 +446,8 @@ async function fetchTtsBuffer(
   text: string,
   voiceId: string,
   engine = "edge",
-  onFallback?: (reason: string) => void
+  onFallback?: (reason: string) => void,
+  lang?: "id" | "en"
 ): Promise<AudioBuffer> {
   const ctx = getAudioContext();
   const timeoutMs = TTS_REQUEST_TIMEOUT_MS[engine] ?? 180000;
@@ -456,7 +457,7 @@ async function fetchTtsBuffer(
     const res = await fetch("/api/tts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, voice: voiceId, engine }),
+      body: JSON.stringify({ text, voice: voiceId, engine, lang }),
       signal: controller.signal,
     });
     if (!res.ok) {
@@ -586,7 +587,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const [ttsEngine, setTtsEngineState] = useState<string>(() => {
-    return localStorage.getItem("simantu_tts_engine") ?? "edge";
+    const stored = localStorage.getItem("simantu_tts_engine");
+    return stored === "edge" || stored === "supertonic" ? stored : "edge";
   });
   const setTtsEngine = useCallback((engine: string) => {
     setTtsEngineState(engine);
@@ -1447,19 +1449,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (ttsEngineRef.current === "supertonic") {
         // Supertonic runs on a single-worker CPU lock; synthesize sequentially to avoid lock contention timeouts
         if (processedId.trim()) {
-          idBuffer = await fetchTtsBuffer(processedId, presetId.id, ttsEngineRef.current, handleFallback);
+          idBuffer = await fetchTtsBuffer(processedId, presetId.id, ttsEngineRef.current, handleFallback, "id");
         }
         if (!isSessionActive()) {
           setIsPreparing(false);
           return false;
         }
         if (processedEn.trim()) {
-          enBuffer = await fetchTtsBuffer(processedEn, presetEn.en, ttsEngineRef.current, handleFallback);
+          enBuffer = await fetchTtsBuffer(processedEn, presetEn.en, ttsEngineRef.current, handleFallback, "en");
         }
       } else {
         const fetches: Promise<void>[] = [];
-        if (processedId.trim()) fetches.push(fetchTtsBuffer(processedId, presetId.id, ttsEngineRef.current, handleFallback).then(b => { idBuffer = b; }));
-        if (processedEn.trim()) fetches.push(fetchTtsBuffer(processedEn, presetEn.en, ttsEngineRef.current, handleFallback).then(b => { enBuffer = b; }));
+        if (processedId.trim()) fetches.push(fetchTtsBuffer(processedId, presetId.id, ttsEngineRef.current, handleFallback, "id").then(b => { idBuffer = b; }));
+        if (processedEn.trim()) fetches.push(fetchTtsBuffer(processedEn, presetEn.en, ttsEngineRef.current, handleFallback, "en").then(b => { enBuffer = b; }));
         await Promise.all(fetches);
       }
     } catch (err) {

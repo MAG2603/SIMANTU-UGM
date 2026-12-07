@@ -3,7 +3,7 @@ import path from "path";
 import fs from "fs";
 import treeKill from "tree-kill";
 import { log } from "./index";
-import { findSupertonicModelDir } from "./supertonicNode";
+import { findSupertonicModelDir, probeSupertonicNative } from "./supertonicNode";
 
 // CJS and ESM safe directory resolution
 const _dirname = typeof __dirname !== "undefined" ? __dirname : process.cwd();
@@ -168,14 +168,16 @@ export async function startService(key: "supertonic"): Promise<boolean> {
   const service = services[key];
   if (!service) return false;
 
-  // If bundled native ONNX model directory exists, Supertonic 3 runs in-process via onnxruntime-node
-  // with zero Python dependency!
-  const nativeModelDir = findSupertonicModelDir();
-  if (nativeModelDir) {
+  // If bundled native ONNX model directory exists, verify onnxruntime-node actually loads.
+  const nativeProbe = probeSupertonicNative();
+  if (nativeProbe.ready && nativeProbe.modelDir) {
     externalRunning[key] = true;
     if (!service.startedAt) service.startedAt = Date.now();
-    log(`${service.name} siap (Built-in Native ONNX Engine: ${nativeModelDir})`, "tts-service");
+    log(`${service.name} siap (Built-in Native ONNX Engine: ${nativeProbe.modelDir})`, "tts-service");
     return true;
+  }
+  if (nativeProbe.modelDir && nativeProbe.error) {
+    log(`${service.name} Native ONNX tidak dapat dimuat (${nativeProbe.error}); mencoba server Python lokal...`, "tts-service");
   }
 
   // If already spawned and running
@@ -337,7 +339,8 @@ function registerShutdownHooks() {
 }
 
 export function getServicesStatus() {
-  const nativeBundled = Boolean(findSupertonicModelDir());
+  const nativeProbe = probeSupertonicNative();
+  const nativeBundled = nativeProbe.ready;
   const describe = (key: "supertonic") => {
     const service = services[key];
     const managed = Boolean(service.child && service.pid);
@@ -351,6 +354,7 @@ export function getServicesStatus() {
       uptimeSeconds: service.startedAt
         ? Math.floor((Date.now() - service.startedAt) / 1000)
         : 0,
+      ...(nativeProbe.modelDir && !nativeBundled && nativeProbe.error ? { nativeError: nativeProbe.error } : {}),
     };
   };
 

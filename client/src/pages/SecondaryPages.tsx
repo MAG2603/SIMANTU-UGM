@@ -3813,7 +3813,7 @@ export function SettingsPage() {
                 {ttsEngine === 'edge' ? (
                   <div className="bg-blue-50/60 border border-blue-100 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3">
                     <p className="text-[11px] text-[#004175]">
-                      <strong>Edge TTS (Cloud)</strong> aktif — menggunakan suara neural Microsoft (Ardi/Gadis untuk ID, Andrew/Ava untuk EN). Membutuhkan koneksi internet.
+                      <strong>Edge TTS (Cloud)</strong> aktif — menggunakan suara neural Microsoft (Ardi/Emma Multilingual untuk ID, Andrew/Ava untuk EN). Membutuhkan koneksi internet.
                     </p>
                   </div>
                 ) : (

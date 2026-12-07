@@ -45,31 +45,66 @@ interface SupertonicRuntime {
 let runtimePromise: Promise<SupertonicRuntime> | null = null;
 let synthChain: Promise<any> = Promise.resolve();
 
+function prependDllSearchDir(dir: string): void {
+  if (process.platform !== "win32" || !dir || !fs.existsSync(dir)) return;
+  const currentPath = process.env.PATH || "";
+  if (!currentPath.toLowerCase().includes(dir.toLowerCase())) {
+    process.env.PATH = `${dir};${currentPath}`;
+  }
+}
+
+function prependOrtDllPath(ortBaseDir: string): void {
+  if (process.platform !== "win32") return;
+  prependDllSearchDir(path.dirname(process.execPath));
+  prependDllSearchDir(path.join(ortBaseDir, "bin", "napi-v6", "win32", process.arch));
+}
+
 function getOrt(): any {
   const req =
     typeof require === "function"
       ? require
       : createRequire((import.meta as any)?.url || `file://${process.cwd()}/`);
+
+  const resourcesPath = (process as any).resourcesPath || "";
+  const execResourcesPath = path.join(path.dirname(process.execPath), "resources");
+  const candidateDirs = [
+    resourcesPath ? path.join(resourcesPath, "app.asar.unpacked", "node_modules", "onnxruntime-node") : "",
+    path.join(execResourcesPath, "app.asar.unpacked", "node_modules", "onnxruntime-node"),
+    resourcesPath ? path.join(resourcesPath, "node_modules", "onnxruntime-node") : "",
+    path.join(process.cwd(), "node_modules", "onnxruntime-node"),
+  ].filter(Boolean);
+
+  for (const dir of candidateDirs) {
+    if (fs.existsSync(dir)) {
+      prependOrtDllPath(dir);
+    }
+  }
+
   try {
     return req("onnxruntime-node");
-  } catch (err) {
-    const resourcesPath = (process as any).resourcesPath || "";
-    if (resourcesPath) {
-      const unpackedPath = path.join(resourcesPath, "app.asar.unpacked", "node_modules", "onnxruntime-node");
-      if (fs.existsSync(unpackedPath)) {
-        return req(unpackedPath);
+  } catch (firstErr) {
+    for (const dir of candidateDirs) {
+      if (fs.existsSync(dir)) {
+        try {
+          prependOrtDllPath(dir);
+          return req(dir);
+        } catch {
+          // try next candidate
+        }
       }
     }
-    throw err;
+    throw firstErr;
   }
 }
 
 export function findSupertonicModelDir(): string | null {
   const resourcesPath = (process as any).resourcesPath || "";
+  const execResourcesPath = path.join(path.dirname(process.execPath), "resources");
   const candidates = [
     process.env.SUPERTONIC_CACHE_DIR || "",
     resourcesPath ? path.join(resourcesPath, "services", "supertonic3") : "",
     resourcesPath ? path.join(resourcesPath, "app.asar.unpacked", "services", "supertonic3") : "",
+    path.join(execResourcesPath, "services", "supertonic3"),
     path.join(process.cwd(), "services", "supertonic3"),
     typeof __dirname !== "undefined" ? path.join(__dirname, "..", "services", "supertonic3") : "",
     path.join(os.homedir(), ".cache", "supertonic3"),
@@ -88,6 +123,72 @@ export function findSupertonicModelDir(): string | null {
     }
   }
   return null;
+}
+
+export function probeSupertonicNative(): { ready: boolean; modelDir: string | null; error?: string } {
+  const modelDir = findSupertonicModelDir();
+  if (!modelDir) {
+    return { ready: false, modelDir: null, error: "Direktori model Supertonic 3 tidak ditemukan." };
+  }
+  try {
+    getOrt();
+    return { ready: true, modelDir };
+  } catch (err: any) {
+    const msg = err?.message || String(err);
+    const hint = /module could not be found|vcruntime|msvcp|dll/i.test(msg)
+      ? " (Kemungkinan Microsoft Visual C++ Redistributable 2015-2022 x64 belum terpasang)"
+      : "";
+    return { ready: false, modelDir, error: `${msg}${hint}` };
+  }
+}
+
+// Cyrillic / foreign script homoglyph sanitizer so neither Edge-TTS Multilingual
+// nor Supertonic 3 switches into Russian or non-Indonesian/English speech when
+// announcement text is copy-pasted from PDF/Word documents.
+const CYRILLIC_HOMOGLYPHS: Record<string, string> = {
+  "А": "A", "В": "B", "Е": "E", "Ѕ": "S", "І": "I", "Ј": "J", "К": "K",
+  "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T", "У": "Y", "Х": "X",
+  "а": "a", "е": "e", "ё": "e", "ѕ": "s", "і": "i", "ј": "j",
+  "о": "o", "р": "p", "с": "c", "у": "y", "х": "x",
+};
+
+export function sanitizeToLatinSpeech(text: string): string {
+  if (!text) return "";
+  return text
+    .split(/(\s+)/)
+    .map((token) => {
+      if (!token || /^\s+$/.test(token)) return token;
+      let mapped = "";
+      let droppedForeign = false;
+      for (const ch of token) {
+        if (CYRILLIC_HOMOGLYPHS[ch]) {
+          mapped += CYRILLIC_HOMOGLYPHS[ch];
+          continue;
+        }
+        const cp = ch.codePointAt(0) ?? 0;
+        // Strip Cyrillic, Greek, Arabic, Hebrew, Thai, Devanagari, Hangul, CJK scripts
+        if (
+          (cp >= 0x0370 && cp <= 0x052f) ||
+          (cp >= 0x0530 && cp <= 0x08ff) ||
+          (cp >= 0x0900 && cp <= 0x109f) ||
+          (cp >= 0x1100 && cp <= 0x11ff) ||
+          (cp >= 0x2e80 && cp <= 0x9fff) ||
+          (cp >= 0xac00 && cp <= 0xd7af) ||
+          (cp >= 0xf900 && cp <= 0xfaff)
+        ) {
+          droppedForeign = true;
+        } else {
+          mapped += ch;
+        }
+      }
+      if (droppedForeign && !/[A-Za-z0-9]{3,}/.test(mapped)) {
+        return "";
+      }
+      return mapped;
+    })
+    .join("")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
 function flattenFloat32(nested: any): Float32Array {
@@ -402,7 +503,7 @@ function preprocessTextForSupertonic(
   lang: "id" | "en",
   supportedChars: Set<string>
 ): string {
-  let text = rawText;
+  let text = sanitizeToLatinSpeech(rawText);
   try {
     text = text.normalize("NFKD");
   } catch {}
@@ -422,10 +523,13 @@ function preprocessTextForSupertonic(
     .replace(/ '/g, "'");
   text = text.replace(/(["'`])\1+/g, "$1");
 
-  // Strip any character not in the model's unicode indexer
+  // Strip any character not in the model's unicode indexer OR outside Latin/punctuation
+  // (prevents Cyrillic, Chinese, Japanese, Korean, Arabic, etc. from ever reaching Supertonic)
   let filtered = "";
   for (const ch of text) {
-    filtered += supportedChars.has(ch) ? ch : " ";
+    const cp = ch.codePointAt(0) ?? 0;
+    const isForeignScript = cp >= 0x0370 && !(cp >= 0x2000 && cp <= 0x206f);
+    filtered += !isForeignScript && supportedChars.has(ch) ? ch : " ";
   }
   text = filtered.replace(/\s+/g, " ").trim();
   if (!text) text = ".";
@@ -623,8 +727,9 @@ async function synthesizeSingleChunk(
   });
   const durTensor = dpOut[Object.keys(dpOut)[0]];
   const rawDur = Number(durTensor.data[0]);
+  const safeDur = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0.5;
   const effectiveSpeed = Math.max(0.7, Math.min(2.0, speed));
-  const durSeconds = Math.max(0.15, rawDur / effectiveSpeed);
+  const durSeconds = Math.max(0.15, safeDur / effectiveSpeed);
 
   const textEncOut = await rt.textEncSession.run({
     text_ids: textIdsTensor,
@@ -680,8 +785,8 @@ export async function synthesizeSupertonicNativeWav(
   const runJob = async (): Promise<Buffer> => {
     const rt = await initSupertonicRuntime();
     const lang: "id" | "en" = isEnglish ? "en" : "id";
-    const normalized = normalizeSpeechText(rawText, lang);
-    if (!normalized.trim()) {
+    const normalized = normalizeSpeechText(sanitizeToLatinSpeech(rawText), lang);
+    if (!normalized.trim() || !/[A-Za-z0-9]/.test(normalized)) {
       throw new Error("Teks pengumuman kosong setelah normalisasi.");
     }
 
