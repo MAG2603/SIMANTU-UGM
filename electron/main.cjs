@@ -129,7 +129,23 @@ function installUpdateNow() {
   const updater = getAutoUpdater();
   if (!updateReadyToInstall || !updater) return false;
 
+  // Pastikan handler window.on("close") tidak memblokir quitAndInstall dengan hide-to-tray
+  isQuitting = true;
+
   setImmediate(() => {
+    try {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          win.removeAllListeners("close");
+        }
+      }
+      if (tray && !tray.isDestroyed()) {
+        tray.destroy();
+        tray = null;
+      }
+    } catch (_) {
+      // Ignore cleanup errors before restart
+    }
     updater.quitAndInstall(false, true);
   });
 
@@ -163,6 +179,10 @@ function setupAutoUpdater() {
       token: GITHUB_TOKEN || undefined,
     });
   }
+
+  updater.on("before-quit-for-update", () => {
+    isQuitting = true;
+  });
 
   updater.on("checking-for-update", () => {
     publishUpdaterStatus("checking", "Memeriksa pembaruan aplikasi...");
@@ -527,6 +547,10 @@ app.whenReady().then(async () => {
       app.quit();
     }
   }
+});
+
+app.on("before-quit", () => {
+  isQuitting = true;
 });
 
 app.on("window-all-closed", () => {
