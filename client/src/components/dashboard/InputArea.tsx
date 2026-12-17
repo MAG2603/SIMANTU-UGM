@@ -21,6 +21,7 @@ import { useAppContext } from "@/context/AppContext";
 import { useCreateAnnouncement, useUpdateAnnouncement, useAnnouncements } from "@/hooks/use-announcements";
 import { useSchedules, useUpdateSchedule } from "@/hooks/use-schedules";
 import { useToast } from "@/hooks/use-toast";
+import { TranslatePrivacyNotice } from "@/components/ui/TranslatePrivacyNotice";
 import { motion, AnimatePresence } from "framer-motion";
 import { format } from "date-fns";
 
@@ -374,7 +375,7 @@ export function InputArea() {
               <span className="hidden sm:inline">Bell</span>
             </button>
             <button
-              onClick={() => setAutoTranslateEnabled(!autoTranslateEnabled)}
+              onClick={() => setAutoTranslateEnabled(!autoTranslateEnabled, { notify: true })}
               disabled={playbackBusy}
               className={`flex items-center gap-1 sm:gap-2 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-semibold transition-all duration-300
                 ${autoTranslateEnabled ? 'bg-[#F9BB00] text-[#004175]' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}
@@ -436,6 +437,11 @@ export function InputArea() {
             Untuk sisipan Indonesia di kolom EN, gunakan <code className="bg-gray-100 px-1 rounded">[id: kata]</code>.
           </span>
         </div>
+
+        <TranslatePrivacyNotice
+          autoTranslateEnabled={autoTranslateEnabled}
+          className="mt-2 shrink-0"
+        />
 
         <div className="mt-3 sm:mt-4 flex flex-col gap-3 border-t border-gray-100 pt-3 sm:pt-4 md:flex-row md:items-center md:justify-between shrink-0">
           <div className="flex flex-row flex-wrap w-full gap-2 sm:gap-3 md:w-auto md:flex md:flex-wrap md:items-center">

@@ -248,7 +248,7 @@ interface AppContextType {
   confirmPendingScheduledPlayback: () => Promise<void>;
   skipPendingScheduledPlayback: () => Promise<void>;
   autoTranslateEnabled: boolean;
-  setAutoTranslateEnabled: (v: boolean) => void;
+  setAutoTranslateEnabled: (v: boolean, options?: { notify?: boolean }) => void;
   translationEngine: "google" | "deepl";
   setTranslationEngine: (engine: "google" | "deepl") => void;
   deeplApiKey: string;
@@ -581,10 +581,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const stored = localStorage.getItem("simantu_auto_translate_enabled");
     return stored !== null ? stored === "true" : true;
   });
-  const setAutoTranslateEnabled = useCallback((v: boolean) => {
+  const autoTranslateEnabledRef = useRef<boolean>(autoTranslateEnabled);
+  const setAutoTranslateEnabled = useCallback((v: boolean, options?: { notify?: boolean }) => {
+    const wasEnabled = autoTranslateEnabledRef.current;
+    autoTranslateEnabledRef.current = v;
     setAutoTranslateEnabledState(v);
     localStorage.setItem("simantu_auto_translate_enabled", String(v));
-  }, []);
+
+    if (options?.notify && !wasEnabled && v) {
+      toast({
+        title: "Terjemahan Otomatis Aktif",
+        description:
+          "Terjemahan otomatis aktif. Gunakan hanya untuk pengumuman publik umum tanpa data pribadi, lalu periksa draf sebelum disiarkan.",
+      });
+    }
+  }, [toast]);
 
   const [ttsEngine, setTtsEngineState] = useState<string>(() => {
     const stored = localStorage.getItem("simantu_tts_engine");

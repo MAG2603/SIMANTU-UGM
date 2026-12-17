@@ -9,6 +9,7 @@ import { SpellingRule, BellItem, getDailyPlaybackLogs, saveDailyPlaybackLog, Dai
 import { format } from "date-fns";
 import { motion, AnimatePresence } from "framer-motion";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { TranslatePrivacyNotice } from "@/components/ui/TranslatePrivacyNotice";
 import { APP_VERSION } from "../lib/appVersion";
 import { useToast } from "@/hooks/use-toast";
 import { saveMusicTrack, processAudioFile, clearAllMusicTracks, MusicTrack } from "@/lib/musicStorage";
@@ -163,12 +164,20 @@ export default function LibraryPage() {
       return;
     }
 
-    if (editingId) {
-      await updateAnnouncement.mutateAsync({ id: editingId, title: trimmedTitle, contentId: form.contentId, contentEn: form.contentEn, voice: `${form.voiceId}/${form.voiceEn}` });
-    } else {
-      await createAnnouncement.mutateAsync({ title: trimmedTitle, contentId: form.contentId, contentEn: form.contentEn, voice: `${form.voiceId}/${form.voiceEn}`, isFavorite: false });
+    try {
+      if (editingId) {
+        await updateAnnouncement.mutateAsync({ id: editingId, title: trimmedTitle, contentId: form.contentId, contentEn: form.contentEn, voice: `${form.voiceId}/${form.voiceEn}` });
+      } else {
+        await createAnnouncement.mutateAsync({ title: trimmedTitle, contentId: form.contentId, contentEn: form.contentEn, voice: `${form.voiceId}/${form.voiceEn}`, isFavorite: false });
+      }
+      setShowForm(false);
+    } catch (err: any) {
+      toast({
+        title: "Gagal Menyimpan Template",
+        description: err?.message || "Tidak dapat terhubung ke server. Pastikan server aplikasi aktif.",
+        variant: "destructive",
+      });
     }
-    setShowForm(false);
   };
 
   const executeFormConflictStrategy = async (strategy: 'overwrite' | 'keep-both') => {
@@ -1021,7 +1030,7 @@ export default function LibraryPage() {
                       <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">Teks Indonesia</label>
                       <button
                         type="button"
-                        onClick={() => setAutoTranslateEnabled(!autoTranslateEnabled)}
+                        onClick={() => setAutoTranslateEnabled(!autoTranslateEnabled, { notify: true })}
                         className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider transition-all duration-300
                           ${autoTranslateEnabled ? 'bg-[#F9BB00] text-[#004175] shadow-sm' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}`}
                         title={autoTranslateEnabled ? 'Auto-Translate aktif' : 'Auto-Translate nonaktif'}
@@ -1050,6 +1059,7 @@ export default function LibraryPage() {
                       className="w-full min-h-[220px] px-4 py-3 rounded-xl bg-gray-50 border border-gray-200 text-gray-800 resize-y focus:outline-none focus:ring-2 focus:ring-[#004175]/20 transition-all" />
                   </div>
                 </div>
+                <TranslatePrivacyNotice autoTranslateEnabled={autoTranslateEnabled} />
                 <div>
                   <label className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5 block">Suara Indonesia</label>
                   <div className="flex bg-gray-100 rounded-xl p-1 gap-0.5">
