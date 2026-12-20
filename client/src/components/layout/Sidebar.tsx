@@ -16,15 +16,15 @@ export function Sidebar() {
 
   return (
     <>
-    <aside className="w-full md:w-20 xl:w-60 h-auto md:h-full ugm-gradient text-white flex flex-row md:flex-col items-center justify-between md:justify-start xl:items-start px-3 py-2.5 md:px-0 md:py-6 transition-all duration-300 z-10 shrink-0 gap-2">
-      <div className="px-1 md:px-3 xl:px-5 md:mb-6 xl:mb-8 w-auto md:w-full shrink-0">
+    <aside className="w-full md:w-20 xl:w-[248px] h-auto md:h-full ugm-gradient text-white flex flex-row md:flex-col items-center justify-between md:justify-start xl:items-start px-3 py-2.5 md:px-0 md:py-6 transition-all duration-300 z-10 shrink-0 gap-2">
+      <div className="px-1 md:px-3 xl:px-4 md:mb-6 xl:mb-8 w-auto md:w-full shrink-0">
         <div className="flex items-center gap-2.5 justify-center xl:justify-start">
-          <img src="/logo_aplikasi.png" alt="SIMANTU" className="w-9 h-9 md:w-10 md:h-10 rounded-xl object-contain shadow-lg shadow-black/20 shrink-0" />
-          <div className="hidden sm:block md:hidden xl:block leading-none">
+          <img src="/logo_aplikasi_128.png" alt="SIMANTU" className="w-9 h-9 md:w-10 md:h-10 rounded-xl object-contain shadow-lg shadow-black/20 shrink-0" />
+          <div className="hidden sm:block md:hidden xl:block min-w-0 leading-none">
             <h1 className="font-display font-black text-base xl:text-base tracking-wide text-white">
               SIMANTU<span className="text-[#F9BB00]">.</span>
             </h1>
-            <p className="text-[10px] font-bold text-white/85 uppercase tracking-[0.08em] mt-1 hidden xl:block">
+            <p className="text-[9.5px] font-bold text-white/85 uppercase tracking-[0.03em] whitespace-nowrap mt-1 hidden xl:block">
               Perpustakaan &amp; Arsip UGM
             </p>
           </div>
@@ -99,7 +99,7 @@ export function Sidebar() {
               >
                 <X className="w-4 h-4 text-white/60" />
               </button>
-              <img src="/logo_aplikasi.png" alt="SIMANTU" className="w-16 h-16 rounded-2xl shadow-lg mx-auto mb-4 border-2 border-white/20" />
+              <img src="/logo_aplikasi_256.png" alt="SIMANTU" className="w-16 h-16 rounded-2xl shadow-lg mx-auto mb-4 border-2 border-white/20" />
               <h2 className="font-display text-2xl font-black text-white mb-1">SIMANTU</h2>
               <p className="text-white/90 text-xs font-semibold">Sistem Informasi Pengumuman Terpadu</p>
               <p className="text-[#F9BB00] text-[11px] font-bold uppercase tracking-widest mt-1">Perpustakaan dan Arsip UGM</p>

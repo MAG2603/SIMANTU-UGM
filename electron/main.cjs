@@ -59,7 +59,10 @@ function resolveAssetPath(fileName) {
 }
 
 const APP_ICON_ICO = resolveAssetPath("logo_aplikasi.ico");
-const APP_ICON_PNG = resolveAssetPath("logo_aplikasi.png") || APP_ICON_ICO;
+const APP_ICON_PNG =
+  resolveAssetPath("logo_aplikasi_256.png") ||
+  resolveAssetPath("logo_aplikasi.png") ||
+  APP_ICON_ICO;
 
 function emitUpdaterStatus(payload = {}) {
   if (mainWindow && !mainWindow.isDestroyed()) {

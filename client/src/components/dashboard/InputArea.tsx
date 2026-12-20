@@ -6,7 +6,6 @@ import {
   Bookmark,
   Bell,
   BellOff,
-  Info,
   CheckCircle2,
   Trash2,
   RotateCcw,
@@ -493,15 +492,8 @@ export function InputArea() {
             />
           </div>
         </div>
-        {/* Hint & Privacy Strip */}
-        <div className="mt-2.5 space-y-1.5 shrink-0">
-          <div className="px-1 flex items-center gap-1.5 text-[11px] sm:text-xs text-slate-600">
-            <Info className="w-3.5 h-3.5 text-[#004175] shrink-0" />
-            <span className="break-words leading-snug">
-              Singkatan <span className="font-bold text-[#004175]">KAPITAL</span> dieja otomatis · Sisipan bahasa: <code className="bg-slate-100 border border-slate-200 text-[#004175] font-semibold px-1 py-0.5 rounded">[en: kata]</code> / <code className="bg-slate-100 border border-slate-200 text-[#004175] font-semibold px-1 py-0.5 rounded">[id: kata]</code>
-            </span>
-          </div>
-
+        {/* Privacy Strip */}
+        <div className="mt-2.5 shrink-0">
           <TranslatePrivacyNotice
             autoTranslateEnabled={autoTranslateEnabled}
             autoOpenOnFirstUse

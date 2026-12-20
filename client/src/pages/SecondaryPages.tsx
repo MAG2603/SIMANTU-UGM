@@ -4,12 +4,13 @@ import { useSchedules, useCreateSchedule, useUpdateSchedule, useDeleteSchedule }
 import { useAnnouncements, useCreateAnnouncement, useUpdateAnnouncement, useDeleteAnnouncement } from "@/hooks/use-announcements";
 import { useAppContext } from "@/context/AppContext";
 import { useState, useRef, useEffect, useMemo } from "react";
-import { Clock, Plus, Pencil, Trash2, Star, X, Save, ListTodo, CheckCircle2, ChevronUp, ChevronDown, AlarmClock, Repeat, Speaker, SlidersHorizontal, Languages, Bell, Upload, ToggleLeft, ToggleRight, RefreshCw, Download, FileInput, FileCheck2, Mic, AlertTriangle, Copy, XCircle, History, Play, PlayCircle, Music, Square, Disc, Pause, Volume2, Search } from "lucide-react";
+import { Clock, Plus, Pencil, Trash2, Star, X, Save, ListTodo, CheckCircle2, ChevronUp, ChevronDown, AlarmClock, Repeat, Speaker, SlidersHorizontal, Languages, Bell, Upload, ToggleLeft, ToggleRight, RefreshCw, Download, FileInput, FileCheck2, Mic, AlertTriangle, Copy, XCircle, History, Play, PlayCircle, Music, Square, Disc, Pause, Volume2, Search, MoreVertical } from "lucide-react";
 import { useLocation } from "wouter";
 import { SpellingRule, BellItem, getDailyPlaybackLogs, saveDailyPlaybackLog, DailyPlaybackLog } from "@/context/AppContext";
 import { format } from "date-fns";
 import { motion, AnimatePresence } from "framer-motion";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { TranslatePrivacyNotice } from "@/components/ui/TranslatePrivacyNotice";
 import { APP_VERSION } from "../lib/appVersion";
 import { useToast } from "@/hooks/use-toast";
@@ -873,31 +874,38 @@ export default function LibraryPage() {
                   ) : (
                     <div className="bg-white rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/8 overflow-hidden">
                       <div className="overflow-x-auto">
-                        <table className="w-full text-left border-collapse">
+                        <table className="w-full table-fixed text-left border-collapse">
+                          <colgroup>
+                            <col className="hidden sm:table-column w-12" />
+                            <col />
+                            <col className="w-24 sm:w-28" />
+                            <col className="hidden md:table-column w-24" />
+                            <col className="w-[152px]" />
+                          </colgroup>
                           <thead>
                             <tr className="border-b-2 border-[#004175]/15 bg-[#eef3f8] text-xs font-extrabold uppercase tracking-wider text-[#004175]">
-                              <th className="hidden sm:table-cell py-3 px-3 sm:px-4 w-12 text-center">#</th>
-                              <th className="py-3 px-3 sm:px-4">Nama Lagu</th>
-                              <th className="py-3 px-2 sm:px-4 w-24 sm:w-28 text-center">Durasi</th>
-                              <th className="hidden md:table-cell py-3 px-3 sm:px-4 w-24 text-center">Ukuran</th>
-                              <th className="py-3 px-3 sm:px-4 w-36 sm:w-44 text-right">Aksi</th>
+                              <th className="hidden sm:table-cell py-3.5 px-3 text-center">No</th>
+                              <th className="py-3.5 px-4">Nama Lagu</th>
+                              <th className="py-3.5 px-3 text-center">Durasi</th>
+                              <th className="hidden md:table-cell py-3.5 px-3 text-center">Ukuran</th>
+                              <th className="py-3.5 px-3 text-center">Aksi</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-slate-200 text-xs sm:text-sm">
+                          <tbody className="divide-y divide-slate-200/90 text-xs sm:text-sm">
                             {filteredMusicTracks.map((track, idx) => {
                               const isPreviewing = activeMusicPreviewId === track.id;
                               return (
                                 <tr
                                   key={track.id}
-                                  className={`hover:bg-blue-50/40 transition-colors ${
-                                    isPreviewing ? 'bg-blue-50/60' : ''
+                                  className={`align-middle transition-colors hover:bg-blue-50/45 ${
+                                    isPreviewing ? 'bg-blue-50/70' : 'even:bg-slate-50/50'
                                   }`}
                                 >
-                                  <td className="hidden sm:table-cell py-3.5 px-3 sm:px-4 text-center text-gray-600 font-mono text-xs font-bold">
+                                  <td className="hidden sm:table-cell py-3.5 px-3 text-center text-gray-600 font-mono text-xs font-bold">
                                     {idx + 1}
                                   </td>
-                                  <td className="py-3.5 px-3 sm:px-4 max-w-[200px] sm:max-w-xs md:max-w-md">
-                                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                                  <td className="py-3.5 px-4">
+                                    <div className="flex items-center gap-3 min-w-0">
                                       <button
                                         onClick={() => previewMusicTrack(track.id)}
                                         className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
@@ -914,30 +922,30 @@ export default function LibraryPage() {
                                         )}
                                       </button>
                                       <div className="min-w-0 flex-1">
-                                        <p className="font-bold text-[#004175] truncate text-sm" title={track.name}>
+                                        <p className="font-bold text-[#004175] truncate text-sm leading-snug" title={track.name}>
                                           {track.name}
                                         </p>
-                                        <span className="text-xs text-gray-600 block truncate">
+                                        <span className="text-xs text-gray-500 block truncate mt-0.5">
                                           {format(new Date(track.createdAt), 'dd MMM yyyy, HH:mm')}
                                         </span>
                                       </div>
                                     </div>
                                   </td>
-                                  <td className="py-3.5 px-2 sm:px-4 text-center">
-                                    <span className="font-mono font-bold text-[#004175] bg-blue-50 border border-blue-200/80 px-2.5 py-1 rounded-md text-xs">
+                                  <td className="py-3.5 px-3 text-center whitespace-nowrap">
+                                    <span className="inline-block font-mono font-bold text-[#004175] bg-blue-50 border border-blue-200/80 px-2.5 py-1 rounded-md text-xs">
                                       {track.duration
                                         ? `${Math.floor(track.duration / 60)}:${(track.duration % 60).toString().padStart(2, '0')}`
                                         : 'Audio'}
                                     </span>
                                   </td>
-                                  <td className="hidden md:table-cell py-3.5 px-3 sm:px-4 text-center font-mono text-gray-700 font-semibold text-xs">
+                                  <td className="hidden md:table-cell py-3.5 px-3 text-center whitespace-nowrap font-mono text-gray-700 font-semibold text-xs">
                                     {(track.size / (1024 * 1024)).toFixed(1)} MB
                                   </td>
-                                  <td className="py-3.5 px-3 sm:px-4 text-right">
-                                    <div className="flex items-center justify-end gap-1.5">
+                                  <td className="py-3.5 px-3 text-center whitespace-nowrap">
+                                    <div className="inline-flex items-center justify-center gap-2">
                                       <button
                                         onClick={() => previewMusicTrack(track.id)}
-                                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1 ${
+                                        className={`h-8 px-2.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1.5 ${
                                           isPreviewing
                                             ? 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100'
                                             : 'bg-blue-50 text-[#004175] border border-blue-200 hover:bg-blue-100'
@@ -945,20 +953,20 @@ export default function LibraryPage() {
                                       >
                                         {isPreviewing ? (
                                           <>
-                                            <Square className="w-3 h-3 fill-red-600" /> <span className="hidden sm:inline">Hentikan</span>
+                                            <Square className="w-3 h-3 fill-red-600 shrink-0" /> <span className="hidden sm:inline">Hentikan</span>
                                           </>
                                         ) : (
                                           <>
-                                            <Play className="w-3 h-3 fill-[#004175]" /> <span className="hidden sm:inline">Dengar</span>
+                                            <Play className="w-3 h-3 fill-[#004175] shrink-0" /> <span className="hidden sm:inline">Dengar</span>
                                           </>
                                         )}
                                       </button>
                                       <button
                                         onClick={() => setDeleteMusicTarget(track)}
-                                        className="p-1.5 text-red-500 bg-red-50 hover:bg-red-100 rounded-lg transition-colors"
+                                        className="w-8 h-8 flex items-center justify-center text-red-600 bg-red-50 border border-red-200/80 hover:bg-red-100 rounded-lg transition-colors shrink-0"
                                         title="Hapus lagu"
                                       >
-                                        <Trash2 className="w-4 h-4" />
+                                        <Trash2 className="w-3.5 h-3.5" />
                                       </button>
                                     </div>
                                   </td>
@@ -1109,72 +1117,106 @@ export default function LibraryPage() {
                   </div>
 
                   <div className="hidden overflow-x-auto rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] bg-white shadow-md shadow-[#004175]/8 lg:block">
-                    <table className="w-full min-w-[700px] table-fixed text-left">
+                    <table className="w-full min-w-[740px] table-fixed border-collapse text-left">
+                      <colgroup>
+                        <col className="w-12" />
+                        <col className="w-[24%]" />
+                        <col />
+                        <col />
+                        <col className="w-[104px]" />
+                        <col className="w-[96px]" />
+                      </colgroup>
                       <thead>
                         <tr className="border-b-2 border-[#004175]/15 bg-[#eef3f8]">
-                          <th className="w-[5%] px-3 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]"></th>
-                          <th className="w-[21%] px-3 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]">Judul</th>
-                          <th className="w-[25%] px-3 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]">Teks Indonesia</th>
-                          <th className="w-[25%] px-3 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]">Teks Inggris</th>
-                          <th className="w-[10%] px-3 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]">Suara</th>
-                          <th className="w-[14%] px-3 py-3.5 text-right text-xs font-extrabold uppercase tracking-wider text-[#004175]">Aksi</th>
+                          <th className="px-2 py-3.5 text-center text-xs font-extrabold uppercase tracking-wider text-[#004175]">No</th>
+                          <th className="px-3.5 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]">Judul</th>
+                          <th className="px-3.5 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]">Teks Indonesia</th>
+                          <th className="px-3.5 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]">Teks Inggris</th>
+                          <th className="px-2.5 py-3.5 text-center text-xs font-extrabold uppercase tracking-wider text-[#004175]">Suara</th>
+                          <th className="px-2.5 py-3.5 text-center text-xs font-extrabold uppercase tracking-wider text-[#004175]">Aksi</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        {filteredTemplates.map((ann) => (
-                          <tr key={ann.id} className="group align-top transition-colors hover:bg-blue-50/35">
-                            <td className="px-3 py-3.5">
-                              <button
-                                onClick={() => updateAnnouncement.mutate({ id: ann.id, isFavorite: !ann.isFavorite })}
-                                title={ann.isFavorite ? 'Hapus dari favorit' : 'Tambah ke favorit'}
-                                className="text-gray-400 transition-colors hover:text-[#F9BB00]"
-                              >
-                                <Star className={`h-4 w-4 ${ann.isFavorite ? 'fill-[#F9BB00] text-[#F9BB00]' : ''}`} />
-                              </button>
+                      <tbody className="divide-y divide-slate-200/90">
+                        {filteredTemplates.map((ann, idx) => (
+                          <tr key={ann.id} className="group align-middle transition-colors even:bg-slate-50/50 hover:bg-blue-50/45">
+                            <td className="px-2 py-3.5 text-center font-mono text-xs font-bold text-gray-600">
+                              {idx + 1}
                             </td>
-                            <td className="px-3 py-3.5">
-                              <p className="line-clamp-2 break-words text-sm font-bold text-[#004175]" title={ann.title}>{ann.title}</p>
+                            <td className="px-3.5 py-3.5">
+                              <div className="flex items-start gap-1.5 min-w-0">
+                                {ann.isFavorite && (
+                                  <Star className="mt-0.5 h-3.5 w-3.5 shrink-0 fill-[#F9BB00] text-[#b58500]" aria-label="Favorit" />
+                                )}
+                                <p className="line-clamp-2 break-words text-sm font-bold leading-snug text-[#004175]" title={ann.title}>{ann.title}</p>
+                              </div>
                             </td>
-                            <td className="px-3 py-3.5">
-                              <p className="line-clamp-2 break-words text-xs sm:text-sm text-gray-600">{ann.contentId || '—'}</p>
+                            <td className="px-3.5 py-3.5">
+                              <p className="line-clamp-2 break-words text-xs sm:text-[13px] leading-relaxed text-gray-700" title={ann.contentId || undefined}>{ann.contentId || '—'}</p>
                             </td>
-                            <td className="px-3 py-3.5">
-                              <p className="line-clamp-2 break-words text-xs sm:text-sm text-gray-600">{ann.contentEn || '—'}</p>
+                            <td className="px-3.5 py-3.5">
+                              <p className="line-clamp-2 break-words text-xs sm:text-[13px] leading-relaxed text-gray-600" title={ann.contentEn || undefined}>{ann.contentEn || '—'}</p>
                             </td>
-                            <td className="px-3 py-3.5">
-                              <div className="flex flex-col gap-1">
+                            <td className="px-2.5 py-3.5 text-center">
+                              <div className="inline-flex flex-col items-stretch gap-1">
                                 {(() => {
                                   const parts = (ann.voice || "Pria").split("/");
                                   const vId = parts[0];
                                   const vEn = parts[1] || parts[0];
                                   return (
                                     <>
-                                      <span className="inline-block w-fit rounded bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-700">ID: {vId}</span>
-                                      <span className="inline-block w-fit rounded bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-[#004175]">EN: {vEn}</span>
+                                      <span className="whitespace-nowrap rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">ID: {vId}</span>
+                                      <span className="whitespace-nowrap rounded-md border border-[#004175]/20 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-[#004175]">EN: {vEn}</span>
                                     </>
                                   );
                                 })()}
                               </div>
                             </td>
-                            <td className="px-3 py-3.5 text-right">
-                              <div className="flex items-center justify-end gap-1.5 opacity-90 transition-opacity group-hover:opacity-100">
+                            <td className="px-2.5 py-3.5 text-center whitespace-nowrap">
+                              <div className="inline-flex items-center justify-center gap-1.5">
                                 <button
                                   onClick={() => handleLoadToDashboard(ann)}
                                   disabled={isPreparing}
-                                  className="rounded-lg bg-[#004175]/10 p-2 text-[#004175] transition-colors hover:bg-[#004175] hover:text-white disabled:opacity-40"
+                                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#004175]/20 bg-[#004175]/10 text-[#004175] transition-colors hover:bg-[#004175] hover:text-white disabled:opacity-40"
                                   title="Muat ke Dashboard"
                                 >
-                                  <PlayCircle className="h-3.5 w-3.5" />
+                                  <PlayCircle className="h-4 w-4" />
                                 </button>
-                                <button onClick={() => openEdit(ann)} className="rounded-lg bg-blue-50 p-2 text-[#004175] transition-colors hover:bg-blue-100" title="Edit">
-                                  <Pencil className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  onClick={() => setDeleteAnnId(ann.id)}
-                                  className="rounded-lg bg-red-50 p-2 text-red-600 transition-colors hover:bg-red-100" title="Hapus"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
+                                <DropdownMenu>
+                                  <DropdownMenuTrigger asChild>
+                                    <button
+                                      type="button"
+                                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-gray-600 transition-colors hover:border-[#004175]/40 hover:bg-slate-50 hover:text-[#004175]"
+                                      title="Opsi lainnya"
+                                      aria-label="Opsi lainnya"
+                                    >
+                                      <MoreVertical className="h-4 w-4" />
+                                    </button>
+                                  </DropdownMenuTrigger>
+                                  <DropdownMenuContent align="end" className="w-48 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+                                    <DropdownMenuItem
+                                      onClick={() => updateAnnouncement.mutate({ id: ann.id, isFavorite: !ann.isFavorite })}
+                                      className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-semibold text-gray-800 focus:bg-amber-50 focus:text-[#004175]"
+                                    >
+                                      <Star className={`h-3.5 w-3.5 ${ann.isFavorite ? 'fill-[#F9BB00] text-[#b58500]' : 'text-gray-500'}`} />
+                                      <span>{ann.isFavorite ? 'Hapus dari Favorit' : 'Tambah ke Favorit'}</span>
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                      onClick={() => openEdit(ann)}
+                                      className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-semibold text-gray-800 focus:bg-blue-50 focus:text-[#004175]"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5 text-[#004175]" />
+                                      <span>Edit Template</span>
+                                    </DropdownMenuItem>
+                                    <DropdownMenuSeparator className="my-1 bg-slate-100" />
+                                    <DropdownMenuItem
+                                      onClick={() => setDeleteAnnId(ann.id)}
+                                      className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-semibold text-red-600 focus:bg-red-50 focus:text-red-700"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                      <span>Hapus Template</span>
+                                    </DropdownMenuItem>
+                                  </DropdownMenuContent>
+                                </DropdownMenu>
                               </div>
                             </td>
                           </tr>
@@ -2466,10 +2508,6 @@ export function SchedulerPage() {
                   <div className="flex items-center gap-3">
                     <div className="w-1.5 h-6 bg-[#004175] rounded-full" />
                     <h3 className="font-black text-[#004175] tracking-tight uppercase text-base">Daftar Jadwal</h3>
-                  </div>
-                  <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-300 px-3 py-1 rounded-full">
-                    <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
-                    <span className="text-xs font-bold text-emerald-800">Pemutaran Otomatis Aktif</span>
                   </div>
                 </div>
                 <div className="divide-y-2 divide-slate-200/80">
@@ -4664,8 +4702,8 @@ export function SettingsPage() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
                   {[
-                    { value: 'google', label: 'Google Translate', desc: 'Bawaan gratis, cepat, langsung siap dipakai tanpa pengaturan tambahan', badge: 'Bawaan' },
-                    { value: 'deepl', label: 'DeepL Translate', desc: 'Hasil terjemahan lebih alami dan kontekstual (perlu kunci API)', badge: 'Opsional' },
+                    { value: 'deepl', label: 'DeepL Translate', desc: 'Terjemahan paling alami, formal, & kontekstual (otomatis cadangan ke Google bila perlu)', badge: 'Utama' },
+                    { value: 'google', label: 'Google Translate', desc: 'Gratis tanpa kunci API, cepat, langsung siap dipakai di perangkat mana saja', badge: 'Cadangan' },
                   ].map(eng => (
                     <button
                       key={eng.value}
@@ -4713,7 +4751,7 @@ export function SettingsPage() {
                           </>
                         ) : (
                           <>
-                            <span className="font-bold">DeepL terdeteksi aktif.</span> Kunci API tersedia di konfigurasi lokal. Jika kuota habis atau gagal, sistem otomatis beralih ke Google Translate.
+                            <span className="font-bold">DeepL aktif dan siap digunakan.</span> Jika kuota habis atau koneksi gagal, sistem otomatis beralih ke Google Translate.
                           </>
                         )}
                       </p>
@@ -4802,7 +4840,7 @@ export function SettingsPage() {
                 <div className="p-5 sm:p-6 space-y-5">
                   <div className="flex items-center justify-between flex-wrap gap-4">
                     <div className="flex items-center gap-4">
-                      <img src="/logo_aplikasi.png" alt="SIMANTU" className="w-12 h-12 rounded-2xl border border-gray-200 shadow-sm" />
+                      <img src="/logo_aplikasi_128.png" alt="SIMANTU" className="w-12 h-12 rounded-2xl border border-gray-200 shadow-sm" />
                       <div>
                         <h4 className="font-display font-black text-xl text-[#004175]">Informasi Sistem &amp; Pembaruan</h4>
                         <p className="text-gray-600 text-xs sm:text-sm font-medium">SIMANTU &mdash; Sistem Informasi Pengumuman Terpadu</p>

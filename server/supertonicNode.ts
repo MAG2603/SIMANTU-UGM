@@ -158,7 +158,9 @@ const CYRILLIC_HOMOGLYPHS: Record<string, string> = {
 export function sanitizeToLatinSpeech(text: string): string {
   if (!text) return "";
   // Hapus karakter tak terlihat (zero-width / BOM / bidi) dan normalkan tanda baca fullwidth CJK
+  // Pertahankan jeda baris (\n) agar batas paragraf tetap utuh untuk intonasi pengumuman yang alami.
   const cleanedRaw = text
+    .replace(/\r\n?/g, "\n")
     .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
     .replace(/[\u3000]/g, " ")
     .replace(/[，、]/g, ", ")
@@ -171,7 +173,9 @@ export function sanitizeToLatinSpeech(text: string): string {
   return cleanedRaw
     .split(/(\s+)/)
     .map((token) => {
-      if (!token || /^\s+$/.test(token)) return token;
+      if (!token || /^\s+$/.test(token)) {
+        return token.includes("\n") ? (/\n\s*\n/.test(token) ? "\n\n" : "\n") : " ";
+      }
       let mapped = "";
       let droppedForeign = false;
       for (const ch of token) {
@@ -204,7 +208,9 @@ export function sanitizeToLatinSpeech(text: string): string {
       return mapped;
     })
     .join("")
-    .replace(/\s{2,}/g, " ")
+    .replace(/[ \t]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
 
@@ -359,13 +365,18 @@ export function normalizeSpeechText(text: string, lang: "id" | "en" = "id"): str
     res = res.replace(/\b([1-9]|10)(st|nd|rd|th)\b/gi, (m, num) => ordinals[parseInt(num, 10)] || m);
     res = res.replace(/\bUGM\b/gi, "U G M");
     res = res.replace(/\bETD\b/gi, "E T D");
+    res = res.replace(/\bTGCL\b/gi, "T G C L");
     res = res.replace(/\s*\b(?:WIB|WITA|WIT)\b/gi, "");
     res = res.replace(/\bL1\b/gi, "Level One");
     res = res.replace(/\bL2\b/gi, "Level Two");
     res = res.replace(/\bL3\b/gi, "Level Three");
     res = res.replace(/\bL4\b/gi, "Level Four");
     res = res.replace(/\bL5\b/gi, "Level Five");
-    return res.replace(/\s{2,}/g, " ").trim();
+    return res
+      .replace(/[ \t]{2,}/g, " ")
+      .replace(/ *\n */g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
   }
 
   let res = text;
@@ -378,7 +389,14 @@ export function normalizeSpeechText(text: string, lang: "id" | "en" = "id"): str
 
   res = res.replace(/\bUGM\b/gi, "U G M");
   res = res.replace(/\bETD\b/gi, "E T D");
+  res = res.replace(/\bTGCL\b/gi, "T G C L");
   res = res.replace(/\bKTM\b/gi, "K T M");
+  // Gabungkan awalan pasif "di ..." yang sering terpisah spasi di naskah (mis. "Di informasikan", "di ucapkan")
+  // agar Supertonic 3 tidak berhenti canggung atau melafalkan "di" ganda secara terpisah.
+  res = res.replace(
+    /\b(di)\s+(informasikan|ucapkan|tutup|buka|laksanakan|adakan|temukan|ketemukan|sampaikan|periksa|harapkan|mohon|ingatkan|sediakan|gunakan)\b/gi,
+    (_m, pfx, verb) => `${pfx}${verb}`
+  );
   res = res.replace(/\bOPAC\b/gi, "O-Pac");
   res = res.replace(/\bSIMANTU\b/gi, "Simantu");
   res = res.replace(/\b(?:wi-?fi)\b/gi, "Wai-Fai");
@@ -402,7 +420,7 @@ export function normalizeSpeechText(text: string, lang: "id" | "en" = "id"): str
       const t1 = formatTimeWordsId(parseInt(h1, 10), parseInt(m1, 10));
       const t2 = formatTimeWordsId(parseInt(h2, 10), parseInt(m2, 10));
       let out = `pukul ${t1} sampai pukul ${t2}`;
-      if (tz) out += `, ${tz.length > 4 ? tz : tzAbbr(tz)}`;
+      if (tz) out += ` ${tz.length > 4 ? tz : tzAbbr(tz)}`;
       return out;
     }
   );
@@ -411,7 +429,7 @@ export function normalizeSpeechText(text: string, lang: "id" | "en" = "id"): str
     new RegExp(`(?:${PRE}\\s*)?${T}\\s*${TZ}\\b`, "gi"),
     (_m, h, mn, tz) => {
       const t = formatTimeWordsId(parseInt(h, 10), parseInt(mn, 10));
-      return `pukul ${t}, ${tz.length > 4 ? tz : tzAbbr(tz)}`;
+      return `pukul ${t} ${tz.length > 4 ? tz : tzAbbr(tz)}`;
     }
   );
 
@@ -485,7 +503,11 @@ export function normalizeSpeechText(text: string, lang: "id" | "en" = "id"): str
       .join(" ")
   );
 
-  return res.replace(/\s+/g, " ").trim();
+  return res
+    .replace(/[ \t]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 // ============================================================================
@@ -554,52 +576,132 @@ function preprocessTextForSupertonic(
   return `<${lang}>${text}</${lang}>`;
 }
 
-function chunkTextForSupertonic(text: string, maxLen = 280): string[] {
-  const paragraphs = text
-    .split(/\n\s*\n+/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-  const chunks: string[] = [];
+interface SupertonicChunk {
+  text: string;
+  pauseAfterSec: number;
+}
 
-  for (const paragraph of paragraphs) {
-    const sentences = paragraph.split(/(?<=[.!?])\s+/);
-    let current = "";
-    for (const rawSentence of sentences) {
-      const sentence = rawSentence.trim();
-      if (!sentence) continue;
-      if (current.length + sentence.length + 1 <= maxLen) {
-        current += (current ? " " : "") + sentence;
-      } else {
-        if (current) chunks.push(current);
-        if (sentence.length <= maxLen) {
-          current = sentence;
+// Pecah teks menjadi potongan pendek yang stabil (maks ~150 karakter ID / ~175 karakter EN,
+// setara 6-11 detik audio). Supertonic 3 memakai cross-attention flow-matching non-autoregresif:
+// potongan terlalu panjang (>200 karakter / >15 detik) memicu attention drift sehingga suara
+// belibet atau mengulang kata double.
+function chunkTextForSupertonic(text: string, maxLen = 150): SupertonicChunk[] {
+  // Split pada setiap baris baru agar judul pembuka ("Mohon Perhatian\nKepada...")
+  // mendapat tanda baca titik yang alami dan tidak digabung paksa tanpa jeda.
+  const rawLines = text
+    .split(/\n/)
+    .map((line) => line.trim());
+
+  const paragraphs: { text: string; isParagraphEnd: boolean }[] = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    if (!line) continue;
+    const nextIsBlank = i + 1 < rawLines.length && rawLines[i + 1] === "";
+    // Pastikan akhir baris memiliki tanda baca penutup kalimat/klausa agar intonasi jatuh alami
+    const punctuated = /[.!?,;:]$/.test(line) ? line : `${line}.`;
+    paragraphs.push({ text: punctuated, isParagraphEnd: nextIsBlank });
+  }
+
+  const splitOversizedSentence = (sentence: string): SupertonicChunk[] => {
+    const clauses = sentence.split(/(?<=[,;:])\s+/).map((c) => c.trim()).filter(Boolean);
+    const out: SupertonicChunk[] = [];
+    let buf = "";
+
+    const flushWordSplit = (longClause: string) => {
+      const words = longClause.split(/\s+/).filter(Boolean);
+      let wBuf = "";
+      for (const w of words) {
+        const cand = wBuf ? `${wBuf} ${w}` : w;
+        if (cand.length <= maxLen) {
+          wBuf = cand;
         } else {
-          // Further split very long sentences by comma or space
-          const words = sentence.split(/\s+/);
-          let sub = "";
-          for (const w of words) {
-            if (sub.length + w.length + 1 <= maxLen) {
-              sub += (sub ? " " : "") + w;
-            } else {
-              if (sub) chunks.push(sub);
-              sub = w;
-            }
-          }
-          current = sub;
+          if (wBuf) out.push({ text: `${wBuf},`, pauseAfterSec: 0.14 });
+          wBuf = w;
+        }
+      }
+      if (wBuf) out.push({ text: wBuf, pauseAfterSec: 0.16 });
+    };
+
+    for (const clause of clauses) {
+      const cand = buf ? `${buf} ${clause}` : clause;
+      if (cand.length <= maxLen) {
+        buf = cand;
+      } else {
+        if (buf) out.push({ text: buf, pauseAfterSec: 0.15 });
+        if (clause.length > maxLen) {
+          flushWordSplit(clause);
+          buf = "";
+        } else {
+          buf = clause;
         }
       }
     }
-    if (current) chunks.push(current);
+    if (buf) out.push({ text: buf, pauseAfterSec: 0.26 });
+
+    // Cegah fragmen ekor terlalu pendek (<32 karakter) yang sering membuat intonasi Supertonic terpotong aneh
+    if (out.length > 1) {
+      const last = out[out.length - 1];
+      const prev = out[out.length - 2];
+      if (last.text.length < 32 && prev.text.length + 1 + last.text.length <= maxLen + 35) {
+        prev.text = `${prev.text} ${last.text}`;
+        prev.pauseAfterSec = last.pauseAfterSec;
+        out.pop();
+      }
+    }
+    return out;
+  };
+
+  const chunks: SupertonicChunk[] = [];
+
+  for (const para of paragraphs) {
+    const sentences = para.text.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+    let current = "";
+    const paraChunks: SupertonicChunk[] = [];
+
+    for (const sentence of sentences) {
+      const cand = current ? `${current} ${sentence}` : sentence;
+      if (cand.length <= maxLen) {
+        current = cand;
+      } else {
+        if (current) paraChunks.push({ text: current, pauseAfterSec: 0.28 });
+        if (sentence.length <= maxLen) {
+          current = sentence;
+        } else {
+          const sub = splitOversizedSentence(sentence);
+          paraChunks.push(...sub);
+          current = "";
+        }
+      }
+    }
+    if (current) paraChunks.push({ text: current, pauseAfterSec: 0.28 });
+
+    if (paraChunks.length > 0 && para.isParagraphEnd) {
+      paraChunks[paraChunks.length - 1].pauseAfterSec = 0.42;
+    }
+    chunks.push(...paraChunks);
   }
-  return chunks.length > 0 ? chunks : [text.trim()];
+
+  return chunks.length > 0 ? chunks : [{ text: text.trim(), pauseAfterSec: 0.28 }];
 }
 
-function randn(): number {
-  let u = 0;
-  let v = 0;
-  while (u === 0) u = Math.random();
-  while (v === 0) v = Math.random();
-  return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+// PRNG deterministik (Mulberry32) + pembatasan ekor Gaussian [-2.5, 2.5] agar lintasan
+// flow-matching konsisten antar-potongan dan tidak memicu lonjakan nada atau suku kata ganda.
+function createSeededRandn(seed: number): () => number {
+  let a = seed >>> 0;
+  const nextUniform = (): number => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return () => {
+    let u = 0;
+    let v = 0;
+    while (u <= 1e-7) u = nextUniform();
+    while (v <= 1e-7) v = nextUniform();
+    const z = Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+    return Math.max(-2.5, Math.min(2.5, z));
+  };
 }
 
 function encodeFloat32ToWav(samples: Float32Array, sampleRate: number): Buffer {
@@ -715,7 +817,8 @@ async function synthesizeSingleChunk(
   style: LoadedStyle,
   lang: "id" | "en",
   speed: number,
-  totalSteps = 8
+  totalSteps = 10,
+  seed = 1337
 ): Promise<Float32Array> {
   const { ort } = rt;
   const preprocessed = preprocessTextForSupertonic(rawChunk, lang, rt.supportedChars);
@@ -758,9 +861,10 @@ async function synthesizeSingleChunk(
   const latentLen = Math.max(1, Math.floor((wavLen + chunkSize - 1) / chunkSize));
   const latentDim = rt.ldim * rt.chunkCompressFactor;
 
+  const nextRandn = createSeededRandn(seed);
   const noisyLatentData = new Float32Array(latentDim * latentLen);
   for (let i = 0; i < noisyLatentData.length; i++) {
-    noisyLatentData[i] = randn();
+    noisyLatentData[i] = nextRandn();
   }
   const latentMaskData = new Float32Array(latentLen);
   latentMaskData.fill(1.0);
@@ -788,7 +892,9 @@ async function synthesizeSingleChunk(
   });
   const wavTensor = vocOut[Object.keys(vocOut)[0]];
   const wavData = wavTensor.data as Float32Array;
-  return new Float32Array(wavData.buffer, wavData.byteOffset, wavData.length);
+  // Pangkas padding berlebih di akhir vocoder agar tidak meninggalkan dengung/ekor aneh
+  const trimmedLen = Math.min(wavData.length, Math.max(1, wavLen + Math.floor(0.03 * rt.sampleRate)));
+  return new Float32Array(wavData.slice(0, trimmedLen));
 }
 
 export async function synthesizeSupertonicNativeWav(
@@ -815,25 +921,61 @@ export async function synthesizeSupertonicNativeWav(
       throw new Error("Voice style Supertonic 3 tidak ditemukan.");
     }
 
-    const chunks = chunkTextForSupertonic(normalized, 280);
+    // Potongan pendek 155 karakter (ID) / 180 karakter (EN) menjaga durasi per potongan 6-11 detik
+    // sehingga cross-attention Supertonic 3 selalu tajam, bebas belibet, dan bebas kata ganda.
+    const maxChunkLen = lang === "id" ? 155 : 180;
+    const chunks = chunkTextForSupertonic(normalized, maxChunkLen);
     const pcmParts: Float32Array[] = [];
-    const silenceSamples = Math.floor(0.3 * rt.sampleRate);
-    const silence = new Float32Array(silenceSamples);
+    const fadeSamples = Math.floor(0.012 * rt.sampleRate);
 
     for (let i = 0; i < chunks.length; i++) {
-      const pcm = await synthesizeSingleChunk(rt, chunks[i], style, lang, speed, 8);
+      const chunk = chunks[i];
+      // 10 langkah denoising flow-matching: artikulasi konsonan tajam & intonasi halus tanpa lambat di CPU biasa
+      const pcm = await synthesizeSingleChunk(rt, chunk.text, style, lang, speed, 10, 4242 + i * 97);
+      // Smooth cosine fade-in/fade-out 12ms agar sambungan antar-potongan halus bebas klik
+      const nFade = Math.min(fadeSamples, Math.floor(pcm.length / 4));
+      for (let f = 0; f < nFade; f++) {
+        const gain = 0.5 * (1 - Math.cos((Math.PI * f) / nFade));
+        pcm[f] *= gain;
+        pcm[pcm.length - 1 - f] *= gain;
+      }
       pcmParts.push(pcm);
       if (i + 1 < chunks.length) {
-        pcmParts.push(silence);
+        const pauseSec = Math.max(0.12, Math.min(0.5, chunk.pauseAfterSec));
+        pcmParts.push(new Float32Array(Math.floor(pauseSec * rt.sampleRate)));
       }
     }
 
     const totalLen = pcmParts.reduce((acc, arr) => acc + arr.length, 0);
     const combined = new Float32Array(totalLen);
     let offset = 0;
+    let peak = 0;
+    let sumSq = 0;
+    let activeCount = 0;
     for (const part of pcmParts) {
       combined.set(part, offset);
+      for (let k = 0; k < part.length; k++) {
+        const v = part[k];
+        const a = Math.abs(v);
+        if (a > peak) peak = a;
+        if (a > 0.005) {
+          sumSq += v * v;
+          activeCount++;
+        }
+      }
       offset += part.length;
+    }
+    // Samakan kenyaringan linear Supertonic (~-19 dBFS aktif, batas puncak 0.88) agar setara Edge TTS tanpa distorsi/clipping
+    if (peak > 1e-4 && activeCount > 0) {
+      const rms = Math.sqrt(sumSq / activeCount);
+      const targetRms = 0.125; // ~ -18 dBFS pada segmen suara aktif
+      const maxSafeGain = 0.88 / peak;
+      const gain = Math.min(maxSafeGain, Math.min(2.4, targetRms / Math.max(rms, 1e-4)));
+      if (Math.abs(gain - 1.0) > 0.05) {
+        for (let k = 0; k < combined.length; k++) {
+          combined[k] *= gain;
+        }
+      }
     }
 
     return encodeFloat32ToWav(combined, rt.sampleRate);

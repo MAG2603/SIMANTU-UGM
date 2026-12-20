@@ -69,26 +69,17 @@ export default function Dashboard() {
             <div className="flex items-center gap-2 shrink-0">
               {/* Jam ringkas: tampil saat panel kanan (berisi jam besar) tersembunyi */}
               <CompactClock className="xl:hidden" />
-              <div
-                title={isOnline ? 'Terhubung ke Internet — Sistem Siap' : 'Mode Luring — Suara Lokal Supertonic 3 Siap'}
-                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border-2 shadow-xs transition-all duration-500 ${
-                isOnline
-                  ? 'bg-[#f4f7fb] border-[#004175]/20'
-                  : 'bg-red-50 border-red-400'
-              }`}>
-                <div className={`w-2.5 h-2.5 rounded-full transition-colors duration-500 ${
-                  isOnline
-                    ? 'bg-green-500 animate-pulse'
-                    : 'bg-red-500 animate-pulse'
-                }`} />
-                <span className={`hidden sm:inline text-xs font-bold uppercase tracking-wider transition-colors duration-500 ${
-                  isOnline
-                    ? 'text-[#004175]'
-                    : 'text-red-700'
-                }`}>
-                  {isOnline ? 'Sistem Siap' : 'Mode Luring'}
-                </span>
-              </div>
+              {!isOnline && (
+                <div
+                  title="Mode Luring — Suara Lokal Supertonic 3 aktif"
+                  className="flex items-center gap-2 px-3.5 py-2 rounded-xl border-2 bg-red-50 border-red-400 shadow-xs transition-all duration-300"
+                >
+                  <div className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse" />
+                  <span className="hidden sm:inline text-xs font-bold uppercase tracking-wider text-red-700">
+                    Mode Luring
+                  </span>
+                </div>
+              )}
               {/* Tombol Template: hanya di layar < xl saat panel kanan tersembunyi */}
               <button
                 type="button"

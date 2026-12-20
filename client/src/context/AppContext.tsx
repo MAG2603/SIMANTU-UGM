@@ -421,7 +421,7 @@ function sendNotification(title: string, body: string, icon = '🔊', duration =
     try {
       const n = new Notification(title, {
         body,
-        icon: '/logo_aplikasi.png',
+        icon: '/logo_aplikasi_256.png',
         silent: false,
       });
       setTimeout(() => n.close(), duration);
@@ -736,7 +736,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [persistSpeed]);
 
   const [translationEngine, setTranslationEngineState] = useState<"google" | "deepl">(() => {
-    return (localStorage.getItem("simantu_translation_engine") as "google" | "deepl") || "google";
+    return (localStorage.getItem("simantu_translation_engine") as "google" | "deepl") || "deepl";
   });
   const setTranslationEngine = useCallback((engine: "google" | "deepl") => {
     setTranslationEngineState(engine);

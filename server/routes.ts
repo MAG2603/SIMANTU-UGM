@@ -5,7 +5,7 @@ import path from "path";
 import { storage } from "./storage";
 import { api } from "@shared/routes";
 import { z } from "zod";
-import { synthesizeSpeech, synthesizeSupertonicTts, VOICE_PRESETS, getSupertonicUrl, getVoxcpm2Url, getSupertonicVoiceMale, getSupertonicVoiceFemale, setSupertonicVoices, getSupertonicSpeed, setSupertonicSpeed, clampSupertonicSpeed, resolveEnvWritePath, readEnvFileContent } from "./tts";
+import { synthesizeSpeech, synthesizeSupertonicTts, VOICE_PRESETS, getSupertonicUrl, getVoxcpm2Url, getSupertonicVoiceMale, getSupertonicVoiceFemale, setSupertonicVoices, getSupertonicSpeed, setSupertonicSpeed, clampSupertonicSpeed, resolveEnvWritePath, readEnvFileContent, readEnvValue } from "./tts";
 import { getServicesStatus, startService, stopService, startAllServices, stopAllServices } from "./servicesManager";
 
 export async function registerRoutes(
@@ -438,56 +438,90 @@ export async function registerRoutes(
   });
 
   // --- Translation Engine Config & DeepL Integration ---
+  // Proxy publik (Cloudflare Worker) agar DEEPL_API_KEY tetap 100% tersembunyi di server.
+  const DEFAULT_DEEPL_PROXY_URL = "https://simantu-deepl.mhmdafn26.workers.dev";
+
+  function getDeeplProxyUrl(): string {
+    const raw = readEnvValue("DEEPL_PROXY_URL") || DEFAULT_DEEPL_PROXY_URL;
+    return raw ? raw.trim().replace(/\/+$/, "") : "";
+  }
+
   function getDeeplApiKey(): string {
-    if (process.env.DEEPL_API_KEY && process.env.DEEPL_API_KEY.trim()) {
-      return process.env.DEEPL_API_KEY.trim();
-    }
-    try {
-      const content = readEnvFileContent();
-      const match = content.match(/DEEPL_API_KEY\s*=\s*([^\r\n]+)/);
-      if (match && match[1]) return match[1].trim();
-    } catch {}
-    return "";
+    return readEnvValue("DEEPL_API_KEY");
+  }
+
+  function isDeeplAvailable(): boolean {
+    return Boolean(getDeeplProxyUrl() || getDeeplApiKey());
   }
 
   function getTranslateEngine(): "google" | "deepl" {
-    let raw = process.env.TRANSLATE_ENGINE || "";
-    if (!raw.trim()) {
-      try {
-        const content = readEnvFileContent();
-        const match = content.match(/TRANSLATE_ENGINE\s*=\s*([^\r\n]+)/);
-        if (match && match[1]) raw = match[1].trim();
-      } catch {}
+    const raw = readEnvValue("TRANSLATE_ENGINE");
+    if (raw) {
+      const val = raw.toLowerCase();
+      return val === "google" ? "google" : "deepl";
     }
-    const val = (raw || "google").toLowerCase();
-    return val === "deepl" ? "deepl" : "google";
+    // Default cerdas: jadikan DeepL translator utama bila proxy atau kunci API tersedia, cadangan otomatis ke Google
+    return isDeeplAvailable() ? "deepl" : "google";
+  }
+
+  function escapeDeeplXml(s: string): string {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function unescapeDeeplXml(s: string): string {
+    return s
+      .replace(/<\/?x>/gi, "")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&");
   }
 
   async function translateWithDeepL(
     text: string,
     from: string,
     to: string,
-    apiKey: string
+    apiKey: string,
+    useXmlTags = true
   ): Promise<string> {
+    const proxyUrl = getDeeplProxyUrl();
     const isFreeKey = apiKey.endsWith(":fx");
-    const baseUrl = process.env.DEEPL_API_URL || (isFreeKey ? "https://api-free.deepl.com/v2" : "https://api.deepl.com/v2");
+    const baseUrl = proxyUrl || process.env.DEEPL_API_URL || (isFreeKey ? "https://api-free.deepl.com/v2" : "https://api.deepl.com/v2");
     let targetLang = to.toUpperCase();
     if (targetLang === "EN") targetLang = "EN-US";
     const sourceLang = from.toUpperCase();
 
+    const contextHint =
+      targetLang.startsWith("EN")
+        ? "Formal, polite public address announcement for visitors at Universitas Gadjah Mada Library and Archives in Yogyakarta, Indonesia."
+        : "Pengumuman resmi yang sopan dan formal untuk pemustaka di Perpustakaan dan Arsip Universitas Gadjah Mada.";
+
+    const bodyPayload: Record<string, unknown> = {
+      text: [text],
+      source_lang: sourceLang,
+      target_lang: targetLang,
+      preserve_formatting: true,
+      model_type: "prefer_quality_optimized",
+      context: contextHint,
+    };
+    if (useXmlTags) {
+      bodyPayload.tag_handling = "xml";
+      bodyPayload.ignore_tags = ["x"];
+    }
+
+    const reqHeaders: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (proxyUrl) {
+      reqHeaders["X-SIMANTU-Client"] = "simantu-ugm";
+    } else {
+      reqHeaders["Authorization"] = `DeepL-Auth-Key ${apiKey}`;
+    }
+
     const response = await fetch(`${baseUrl}/translate`, {
       method: "POST",
-      headers: {
-        "Authorization": `DeepL-Auth-Key ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        text: [text],
-        source_lang: sourceLang,
-        target_lang: targetLang,
-        preserve_formatting: true,
-      }),
-      signal: AbortSignal.timeout(10000),
+      headers: reqHeaders,
+      body: JSON.stringify(bodyPayload),
+      signal: AbortSignal.timeout(15000),
     });
 
     if (!response.ok) {
@@ -504,6 +538,29 @@ export async function registerRoutes(
   }
 
   async function checkDeeplUsage(apiKey: string): Promise<{ valid: boolean; message: string; characterCount?: number; characterLimit?: number }> {
+    const proxyUrl = getDeeplProxyUrl();
+    if (proxyUrl) {
+      try {
+        const res = await fetch(`${proxyUrl}/usage`, {
+          method: "GET",
+          headers: { "X-SIMANTU-Client": "simantu-ugm" },
+          signal: AbortSignal.timeout(8000),
+        });
+        const data: any = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          return { valid: false, message: data?.message || data?.error || `DeepL Proxy error (HTTP ${res.status})` };
+        }
+        return {
+          valid: Boolean(data?.valid),
+          characterCount: data?.characterCount,
+          characterLimit: data?.characterLimit,
+          message: data?.message || "Koneksi DeepL via Proxy berhasil!",
+        };
+      } catch (err: any) {
+        return { valid: false, message: `Gagal menghubungi DeepL Proxy: ${err?.message || err}` };
+      }
+    }
+
     if (!apiKey) {
       return { valid: false, message: "DeepL API Key belum diisi" };
     }
@@ -540,10 +597,9 @@ export async function registerRoutes(
   }
 
   app.get("/api/translate/config", (_req, res) => {
-    const key = getDeeplApiKey();
     res.json({
       engine: getTranslateEngine(),
-      deeplConfigured: Boolean(key),
+      deeplConfigured: isDeeplAvailable(),
     });
   });
 
@@ -601,6 +657,7 @@ export async function registerRoutes(
     { term: "SIMANTU", wordBoundary: true },
     { term: "UGM", wordBoundary: true },
     { term: "ETD", wordBoundary: true },
+    { term: "TGCL", wordBoundary: true },
     { term: "OPAC", wordBoundary: true },
     { term: "KTM", wordBoundary: true },
     { term: "L1", wordBoundary: true },
@@ -666,68 +723,103 @@ export async function registerRoutes(
         });
       }
 
-      // Step 1: Normalize newlines and extract/protect important phrases
-      let textToProcess = input.text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-      const allReplacements = new Map<string, string>();
-
-      // Map official institutional phrases when translating ID -> EN
-      if (input.to === "en") {
-        for (const item of INSTITUTIONAL_TRANSLATIONS) {
-          textToProcess = textToProcess.replace(item.pattern, () => {
-            const placeholder = `__PROPER${allReplacements.size}__`;
-            allReplacements.set(placeholder, item.replacement);
-            return placeholder;
-          });
-        }
-      }
-
-      // Protect proper nouns & institutional codes
-      for (const { term, wordBoundary } of PROTECTED_TERMS) {
-        const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const regex = new RegExp(wordBoundary ? `\\b${escaped}\\b` : escaped, 'gi');
-        textToProcess = textToProcess.replace(regex, (match) => {
-          const placeholder = `__PROPER${allReplacements.size}__`;
-          allReplacements.set(placeholder, match);
-          return placeholder;
-        });
-      }
-
-      // Protect language tags [en: ...] and [id: ...]
-      const tagRegex = /\[\s*(en|id)\s*:\s*([^\]\}]+?)\s*[\]\}]/gi;
-      textToProcess = textToProcess.replace(tagRegex, (match) => {
-        const placeholder = `__TAG${allReplacements.size}__`;
-        allReplacements.set(placeholder, match);
-        return placeholder;
-      });
-
-      // Step 2: Translate while preserving paragraph structure (newlines)
+      // Step 1: Normalize newlines
+      const rawNormalized = input.text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
       const requestedEngine = (input.engine || getTranslateEngine()).toLowerCase();
       const deeplKey = getDeeplApiKey();
       let usedEngine = "google";
+      let translatedText = "";
 
-      const paragraphs = textToProcess.split("\n");
-      const translatedParagraphs: string[] = [];
-
-      // If DeepL engine requested and API key is provided, try DeepL first!
-      if (requestedEngine === "deepl" && deeplKey) {
+      // Jalur khusus DeepL: memakai XML ignore_tags (<x>...</x>), 1 request dokumen utuh,
+      // model kualitas terbaik, dan konteks pengumuman resmi agar tata bahasa tetap natural.
+      if (requestedEngine === "deepl" && isDeeplAvailable()) {
         try {
-          for (const p of paragraphs) {
-            if (!p.trim()) {
-              translatedParagraphs.push("");
-              continue;
-            }
-            const translated = await translateWithDeepL(p, input.from, input.to, deeplKey);
-            translatedParagraphs.push(translated);
+          let deeplPrep = rawNormalized;
+          if (input.from === "id") {
+            deeplPrep = deeplPrep.replace(
+              /\b(di)\s+(informasikan|ucapkan|tutup|buka|laksanakan|adakan|temukan|ketemukan|sampaikan|periksa|harapkan|mohon|ingatkan|sediakan|gunakan)\b/gi,
+              (_m, pfx, verb) => `${pfx}${verb}`
+            );
           }
+
+          // Gunakan token sementara agar tidak ada tag <x> bersarang sebelum dikirim sebagai XML
+          const xmlTokens = new Map<string, string>();
+          const stashXml = (val: string) => {
+            const key = `\u0000XML${xmlTokens.size}\u0000`;
+            xmlTokens.set(key, `<x>${escapeDeeplXml(val)}</x>`);
+            return key;
+          };
+
+          if (input.to === "en") {
+            for (const item of INSTITUTIONAL_TRANSLATIONS) {
+              deeplPrep = deeplPrep.replace(item.pattern, () => stashXml(item.replacement));
+            }
+          }
+          for (const { term, wordBoundary } of PROTECTED_TERMS) {
+            const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const regex = new RegExp(wordBoundary ? `\\b${escaped}\\b` : escaped, "gi");
+            deeplPrep = deeplPrep.replace(regex, (match) => stashXml(match));
+          }
+          const tagRegexDeepl = /\[\s*(en|id)\s*:\s*([^\]\}]+?)\s*[\]\}]/gi;
+          deeplPrep = deeplPrep.replace(tagRegexDeepl, (match) => stashXml(match));
+
+          let xmlDoc = escapeDeeplXml(deeplPrep);
+          for (const [token, xmlTag] of xmlTokens) {
+            xmlDoc = xmlDoc.split(token).join(xmlTag);
+          }
+
+          const rawDeeplOut = await translateWithDeepL(xmlDoc, input.from, input.to, deeplKey, true);
+          translatedText = unescapeDeeplXml(rawDeeplOut);
           usedEngine = "deepl";
         } catch (deeplErr: any) {
           console.warn("[SIMANTU] DeepL translation failed, falling back to Google Translate:", deeplErr?.message || deeplErr);
-          translatedParagraphs.length = 0;
+          translatedText = "";
         }
       }
 
-      // If Google Translate is chosen or DeepL failed / not configured:
-      if (translatedParagraphs.length === 0) {
+      // Jalur Google Translate (terpisah sepenuhnya & tetap memakai proteksi placeholder klasik)
+      if (!translatedText) {
+        let textToProcess = rawNormalized;
+        if (input.from === "id") {
+          textToProcess = textToProcess.replace(
+            /\b(di)\s+(informasikan|ucapkan|tutup|buka|laksanakan|adakan|temukan|ketemukan|sampaikan|periksa|harapkan|mohon|ingatkan|sediakan|gunakan)\b/gi,
+            (_m, pfx, verb) => `${pfx}${verb}`
+          );
+        }
+        const allReplacements = new Map<string, string>();
+
+        // Map official institutional phrases when translating ID -> EN
+        if (input.to === "en") {
+          for (const item of INSTITUTIONAL_TRANSLATIONS) {
+            textToProcess = textToProcess.replace(item.pattern, () => {
+              const placeholder = `__PROPER${allReplacements.size}__`;
+              allReplacements.set(placeholder, item.replacement);
+              return placeholder;
+            });
+          }
+        }
+
+        // Protect proper nouns & institutional codes
+        for (const { term, wordBoundary } of PROTECTED_TERMS) {
+          const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const regex = new RegExp(wordBoundary ? `\\b${escaped}\\b` : escaped, 'gi');
+          textToProcess = textToProcess.replace(regex, (match) => {
+            const placeholder = `__PROPER${allReplacements.size}__`;
+            allReplacements.set(placeholder, match);
+            return placeholder;
+          });
+        }
+
+        // Protect language tags [en: ...] and [id: ...]
+        const tagRegex = /\[\s*(en|id)\s*:\s*([^\]\}]+?)\s*[\]\}]/gi;
+        textToProcess = textToProcess.replace(tagRegex, (match) => {
+          const placeholder = `__TAG${allReplacements.size}__`;
+          allReplacements.set(placeholder, match);
+          return placeholder;
+        });
+
+        const paragraphs = textToProcess.split("\n");
+        const translatedParagraphs: string[] = [];
         const { translate: gTranslate } = await import("google-translate-api-x");
         for (const p of paragraphs) {
           if (!p.trim()) {
@@ -747,14 +839,16 @@ export async function registerRoutes(
           }
           translatedParagraphs.push(translated);
         }
+        translatedText = restorePlaceholders(translatedParagraphs.join("\n"), allReplacements);
+        if (input.to === "en") {
+          // Rapikan susunan frasa ruang kampus khas Google Translate ("Room ETD" -> "ETD Room")
+          translatedText = translatedText.replace(
+            /\bRoom\s+(ETD|TGCL|OPAC|WOW|W\s+O\s+W)\b/g,
+            "$1 Room"
+          );
+        }
         usedEngine = "google";
       }
-
-      let translatedText = translatedParagraphs.join("\n");
-
-
-      // Step 5: Restore all protected phrases and proper nouns
-      translatedText = restorePlaceholders(translatedText, allReplacements);
       // Step 6: Convert 24-hour time (e.g. 18:00 WIB, 19.45 WIB, 18:00) to 12-hour (6:00 PM) for English
       // and strip Indonesian timezone markers (WIB/WITA/WIT) so English TTS sounds natural.
       if (input.to === "en") {

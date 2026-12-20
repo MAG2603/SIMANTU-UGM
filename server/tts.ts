@@ -21,16 +21,49 @@ export function resolveEnvWritePath(): string {
   return path.resolve(process.cwd(), ".env");
 }
 
-export function readEnvFileContent(): string {
-  const candidates = [
+export function getEnvCandidatePaths(): string[] {
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath || "";
+  const execDir = process.execPath ? path.dirname(process.execPath) : "";
+  const raw = [
     process.env.SIMANTU_DATA_DIR ? path.join(process.env.SIMANTU_DATA_DIR, ".env") : "",
+    execDir ? path.join(execDir, ".env") : "",
+    resourcesPath ? path.join(resourcesPath, ".env") : "",
     path.resolve(process.cwd(), ".env"),
   ].filter(Boolean);
+  return Array.from(new Set(raw.map((p) => path.resolve(p))));
+}
 
-  for (const p of candidates) {
+export function readEnvFileContent(): string {
+  const writePath = resolveEnvWritePath();
+  try {
+    if (fs.existsSync(writePath)) {
+      return fs.readFileSync(writePath, "utf-8");
+    }
+  } catch {}
+  for (const p of getEnvCandidatePaths()) {
     try {
       if (fs.existsSync(p)) {
         return fs.readFileSync(p, "utf-8");
+      }
+    } catch {}
+  }
+  return "";
+}
+
+export function readEnvValue(key: string): string {
+  const fromProc = process.env[key];
+  if (fromProc && fromProc.trim()) {
+    return fromProc.trim();
+  }
+  const re = new RegExp(`^\\s*${key}\\s*=\\s*([^\\r\\n#]+)`, "m");
+  for (const p of getEnvCandidatePaths()) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const content = fs.readFileSync(p, "utf-8");
+      const match = content.match(re);
+      if (match && match[1]) {
+        const val = match[1].trim().replace(/^["']|["']$/g, "");
+        if (val) return val;
       }
     } catch {}
   }
@@ -68,7 +101,7 @@ function getCacheKey(text: string, voiceId: string, engine = "edge", rootLang?: 
     }
   }
   const langKey = rootLang === "id" && voiceId.startsWith("en-") ? "-id" : "";
-  const engineKey = `${engine}-v14${variant ? `-${variant}` : ""}${speedKey}${langKey}`;
+  const engineKey = `${engine}-v19${variant ? `-${variant}` : ""}${speedKey}${langKey}`;
   return crypto.createHash("sha256").update(`${engineKey}:::${voiceId}:::${text.trim()}`).digest("hex");
 }
 
@@ -139,18 +172,12 @@ export const VOICE_PRESETS: Record<string, { id: string; en: string }> = {
 };
 
 // msedge-tts produces MPEG2 Layer3 @ 24kHz which Chromium's decodeAudioData cannot decode.
-// Transcode synchronously to MPEG1 Layer3 @ 44100Hz using the bundled ffmpeg binary.
-// Optional pitch-preserving atempo keeps calm PA pacing locally without triggering
-// Microsoft's <prosody rate="-20%"> WebSocket 1006 rejections.
-function transcodeToMpeg1(mpeg2Buffer: Buffer, tempo = 1.0): Buffer {
-  const args = ["-loglevel", "error", "-i", "pipe:0"];
-  if (Number.isFinite(tempo) && Math.abs(tempo - 1.0) >= 0.01 && tempo >= 0.75 && tempo <= 1.25) {
-    args.push("-af", `atempo=${tempo.toFixed(2)}`);
-  }
-  args.push("-f", "mp3", "-acodec", "libmp3lame", "-ar", "44100", "-ab", "64k", "pipe:1");
+// Transcode cleanly in a single pass to MPEG1 Layer3 @ 44100Hz 128kbps (without time-stretching
+// filters like atempo so natural neural voice intonation and timbre remain 100% preserved).
+function transcodeToMpeg1(mpeg2Buffer: Buffer): Buffer {
   const result = spawnSync(
     ffmpegBin,
-    args,
+    ["-loglevel", "error", "-i", "pipe:0", "-f", "mp3", "-acodec", "libmp3lame", "-ar", "44100", "-ab", "128k", "pipe:1"],
     { input: mpeg2Buffer, maxBuffer: 50 * 1024 * 1024 },
   );
   if (result.error) throw result.error;
@@ -160,42 +187,83 @@ function transcodeToMpeg1(mpeg2Buffer: Buffer, tempo = 1.0): Buffer {
   return result.stdout as Buffer;
 }
 
-// msedge-tts fails to produce audio for long texts (WebSocket stream comes empty).
-// Keep chunks around ~280 chars for fast, reliable WebSocket responses, and merge
-// very short trailing fragments so multilingual voices keep full sentence context.
-function splitTextChunks(text: string, maxLen = 280): string[] {
-  if (text.length <= maxLen) return [text];
+// msedge-tts stalls on very long chunks (>500 chars), while cutting mid-sentence at a comma
+// causes unnatural falling pitch and awkward pauses. Therefore:
+// 1. Respect paragraph breaks (\n), merging short intro headings ("Mohon perhatian.") with the following line.
+// 2. Split on full sentence endings (. ! ?) FIRST so every turn ends with natural sentence intonation.
+// 3. Only split at clause punctuation (, ; :) when a SINGLE sentence itself exceeds maxLen.
+function splitTextChunks(text: string, maxLen = 300): string[] {
+  const rawParagraphs = text
+    .split(/\n+/)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  if (rawParagraphs.length === 0) return [];
+
+  // Gabungkan kalimat pembuka singkat (mis. "Mohon perhatian.", "Sekali lagi.") dengan paragraf berikut
+  // agar tetap satu alur napas alami tanpa membuang 1 turn WebSocket terpisah.
+  const paragraphs: string[] = [];
+  for (let i = 0; i < rawParagraphs.length; i++) {
+    let para = rawParagraphs[i];
+    if (para.length <= 45 && i + 1 < rawParagraphs.length && para.length + 1 + rawParagraphs[i + 1].length <= maxLen + 80) {
+      if (!/[.!?]$/.test(para)) para += ".";
+      rawParagraphs[i + 1] = `${para} ${rawParagraphs[i + 1]}`;
+      continue;
+    }
+    paragraphs.push(para);
+  }
+
+  const pushOversizedSentence = (sent: string, out: string[]): string => {
+    const clauses = sent.split(/(?<=[,;:])\s+/);
+    let sub = "";
+    for (const clause of clauses) {
+      const cand = sub ? `${sub} ${clause}` : clause;
+      if (cand.length <= maxLen) {
+        sub = cand;
+      } else {
+        if (sub) out.push(sub.trim());
+        if (clause.length > maxLen) {
+          const words = clause.split(/\s+/);
+          let wBuf = "";
+          for (const w of words) {
+            const wc = wBuf ? `${wBuf} ${w}` : w;
+            if (wc.length <= maxLen) {
+              wBuf = wc;
+            } else {
+              if (wBuf) out.push(wBuf.trim());
+              wBuf = w;
+            }
+          }
+          sub = wBuf;
+        } else {
+          sub = clause;
+        }
+      }
+    }
+    return sub;
+  };
+
   const chunks: string[] = [];
-  // Split on paragraph breaks first, then sentences
-  const paragraphs = text.split(/\n+/);
-  let current = "";
   for (const para of paragraphs) {
-    const sentences = para.split(/(?<=[.!?,;])\s+/);
+    // Split pada akhir kalimat penuh (. ! ?) terlebih dahulu agar intonasi tidak jatuh di tengah koma
+    const sentences = para.split(/(?<=[.!?])\s+/);
+    let current = "";
     for (const sent of sentences) {
-      const candidate = current ? current + " " + sent : sent;
+      const candidate = current ? `${current} ${sent}` : sent;
       if (candidate.length <= maxLen) {
         current = candidate;
       } else {
         if (current) chunks.push(current.trim());
-        // If single sentence still too long, split by words
         if (sent.length > maxLen) {
-          const words = sent.split(" ");
-          let sub = "";
-          for (const w of words) {
-            const c = sub ? sub + " " + w : w;
-            if (c.length <= maxLen) { sub = c; }
-            else { if (sub) chunks.push(sub.trim()); sub = w; }
-          }
-          current = sub;
+          current = pushOversizedSentence(sent, chunks);
         } else {
           current = sent;
         }
       }
     }
-    if (current) { chunks.push(current.trim()); current = ""; }
+    if (current) chunks.push(current.trim());
   }
-  if (current) chunks.push(current.trim());
-  const nonEmpty = chunks.filter(c => c.length > 0);
+
+  const nonEmpty = chunks.filter((c) => c.length > 0);
   if (nonEmpty.length > 1) {
     const last = nonEmpty[nonEmpty.length - 1];
     const prev = nonEmpty[nonEmpty.length - 2];
@@ -419,13 +487,16 @@ export function normalizeSpeechText(text: string, isEnglish: boolean): string {
     return res
       .replace(/\bUGM\b/gi, "U G M")
       .replace(/\bETD\b/gi, "E T D")
+      .replace(/\bTGCL\b/gi, "T G C L")
       .replace(/\s*\b(?:WIB|WITA|WIT)\b/gi, "")
       .replace(/\bL1\b/gi, "Level One")
       .replace(/\bL2\b/gi, "Level Two")
       .replace(/\bL3\b/gi, "Level Three")
       .replace(/\bL4\b/gi, "Level Four")
       .replace(/\bL5\b/gi, "Level Five")
-      .replace(/\s{2,}/g, " ")
+      .replace(/[ \t]{2,}/g, " ")
+      .replace(/ *\n */g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
       .trim();
   }
 
@@ -442,7 +513,12 @@ export function normalizeSpeechText(text: string, isEnglish: boolean): string {
   res = res
     .replace(/\bUGM\b/gi, "U G M")
     .replace(/\bETD\b/gi, "E T D")
+    .replace(/\bTGCL\b/gi, "T G C L")
     .replace(/\bKTM\b/gi, "K T M")
+    .replace(
+      /\b(di)\s+(informasikan|ucapkan|tutup|buka|laksanakan|adakan|temukan|ketemukan|sampaikan|periksa|harapkan|mohon|ingatkan|sediakan|gunakan)\b/gi,
+      (_, pfx, verb) => `${pfx}${verb}`
+    )
     .replace(/\bOPAC\b/gi, "O-Pac")
     .replace(/\bSIMANTU\b/gi, "Simantu")
     .replace(/\b(?:wi-?fi)\b/gi, "Wai-Fai")
@@ -463,7 +539,7 @@ export function normalizeSpeechText(text: string, isEnglish: boolean): string {
       const t1 = timeToWordsId(parseInt(h1, 10), parseInt(m1, 10));
       const t2 = timeToWordsId(parseInt(h2, 10), parseInt(m2, 10));
       let out = `pukul ${t1} sampai pukul ${t2}`;
-      if (tz) out += `, ${tz.length > 4 ? tz : tzAbbr(tz)}`;
+      if (tz) out += ` ${tz.length > 4 ? tz : tzAbbr(tz)}`;
       return out;
     }
   );
@@ -471,7 +547,7 @@ export function normalizeSpeechText(text: string, isEnglish: boolean): string {
   // 4. Jam+menit dengan timezone (tanpa/dengan prefix): 15.00 WIB, pukul 08:00 WIB, 15:00 Waktu Indonesia Barat
   res = res.replace(
     /(?:(?:pukul|jam|pk\.?)\s*)?([01]?[0-9]|2[0-3])[:.]([0-5][0-9])\s*(WIB|WITA|WIT|Waktu Indonesia (?:Barat|Tengah|Timur))\b/gi,
-    (_, h, m, tz) => `pukul ${timeToWordsId(parseInt(h, 10), parseInt(m, 10))}, ${tz.length > 4 ? tz : tzAbbr(tz)}`
+    (_, h, m, tz) => `pukul ${timeToWordsId(parseInt(h, 10), parseInt(m, 10))} ${tz.length > 4 ? tz : tzAbbr(tz)}`
   );
 
   // 5. Jam dengan prefix pukul/jam/pk tanpa timezone: pukul 16.30, jam 08.00 tepat
@@ -568,7 +644,11 @@ export function normalizeSpeechText(text: string, isEnglish: boolean): string {
     return match.split("").map(d => digitWords[parseInt(d, 10)] || d).join(" ");
   });
 
-  return res.replace(/\s+/g, " ").trim();
+  return res
+    .replace(/[ \t]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 function stripDanglingLanguageMarkers(text: string): string {
@@ -601,20 +681,19 @@ function segmentByLanguage(text: string): Segment[] {
   return segments.filter(s => s.text.trim().length > 0);
 }
 
-// Prosody tuning by context:
-// Kirim rate "+0%" ke server Microsoft Edge TTS agar tidak memicu penolakan CLOSE 1006
-// pada prosody negatif (terutama id-ID-ArdiNeural), lalu atur tempo tenang khas PA secara
-// lokal melalui FFmpeg atempo (pitch-preserving, 0% risiko gangguan jaringan).
+// Prosody tuning berbasis neural alami Microsoft SSML (tanpa distorsi time-stretch FFmpeg):
+// - id-ID-ArdiNeural: rate "-18%" tenang, berwibawa, & tidak terburu-buru (khas pengumuman ruang layanan UGM)
+// - EmmaMultilingual (ID): rate "-10%" hangat, jelas, & tenang
+// - EN root: rate "-14%" dan EN inline: rate "-15%" artikulatif & mudah diikuti pengunjung internasional
 interface SpeechProsody {
   rate: string;
   pitch: string;
   volume: string;
-  localTempo: number;
 }
-const SPEECH_PROSODY_ID: SpeechProsody = { rate: "+0%", pitch: "+0Hz", volume: "+0%", localTempo: 0.90 };
-const SPEECH_PROSODY_ID_MULTILINGUAL: SpeechProsody = { rate: "+0%", pitch: "+0Hz", volume: "+0%", localTempo: 0.96 };
-const SPEECH_PROSODY_EN_INLINE: SpeechProsody = { rate: "+0%", pitch: "+0Hz", volume: "+0%", localTempo: 0.92 };
-const SPEECH_PROSODY_EN_ROOT: SpeechProsody = { rate: "+0%", pitch: "+0Hz", volume: "+0%", localTempo: 0.93 };
+const SPEECH_PROSODY_ID: SpeechProsody = { rate: "-18%", pitch: "+0Hz", volume: "+0%" };
+const SPEECH_PROSODY_ID_MULTILINGUAL: SpeechProsody = { rate: "-10%", pitch: "+0Hz", volume: "+0%" };
+const SPEECH_PROSODY_EN_INLINE: SpeechProsody = { rate: "-15%", pitch: "+0Hz", volume: "+0%" };
+const SPEECH_PROSODY_EN_ROOT: SpeechProsody = { rate: "-14%", pitch: "+0Hz", volume: "+0%" };
 
 function pickProsody(isEnglish: boolean, rootIsEnglish: boolean, segVoice = ""): SpeechProsody {
   if (!isEnglish) {
@@ -1250,15 +1329,15 @@ async function synthesizeEdgeTurnsResilient(turns: EdgeTurnSpec[]): Promise<Buff
     }
 
     consecutiveFailures++;
-    // Jika potongan #1 belum tembus sama sekali, batasi 2x (gagal cepat ke suara cadangan yang sehat).
-    // Jika sudah ada progres di potongan berikutnya, beri 3x kesempatan lanjut agar tidak buang hasil.
-    const maxConsecutive = allRaw.length === 0 ? 2 : 3;
+    // Pertahankan suara utama asli (mis. id-ID-ArdiNeural penutur asli Indonesia) hingga 5x percobaan
+    // sebelum menyerah, agar tidak mudah beralih ke suara lain atau offline saat gangguan Microsoft sesaat.
+    const maxConsecutive = allRaw.length === 0 ? 5 : 4;
     if (consecutiveFailures >= maxConsecutive) {
       throw lastError;
     }
 
     const errStr = String(lastError.message || lastError);
-    const delayMs = errStr.includes("403") ? 200 : errStr.includes("429") ? 1200 : 400 * consecutiveFailures;
+    const delayMs = errStr.includes("403") ? 200 : errStr.includes("429") ? 1200 : 350 * consecutiveFailures;
     console.warn(
       `[TTS Node Modern] ${turns[startIdx].voiceId} putus di potongan ${allRaw.length + 1}/${turns.length} (${errStr}). Menyambung ulang dalam ${delayMs}ms...`
     );
@@ -1599,12 +1678,12 @@ interface PreparedSegment {
 
 type TtsEngineId = "edge" | "supertonic" | "voxcpm2" | "sapi";
 
-// Suara cadangan Edge TTS dengan gender sama yang HANYA dipakai untuk SELURUH pengumuman utuh
-// (All-or-Nothing dari kalimat pertama) apabila endpoint suara utama Microsoft sedang padat/macet
-// sementara koneksi internet tetap aktif. TIDAK PERNAH dicampur di tengah kalimat.
+// Suara cadangan Edge TTS dengan bahasa & gender yang SAMA-SAMA ALAMI (All-or-Nothing dari kalimat pertama).
+// Catatan: id-ID-ArdiNeural sengaja TIDAK dialihkan ke suara Inggris (Brian/Andrew) untuk teks Indonesia
+// agar pelafalan bahasa Indonesia tetap natural (tidak beraksen bule); bila ArdiNeural gagal total
+// setelah 5 percobaan, sistem beralih utuh ke Supertonic 3 bahasa Indonesia (<id>).
 const EDGE_WHOLE_ANNOUNCEMENT_BACKUPS: Record<string, string[]> = {
-  "id-ID-ArdiNeural": ["en-US-BrianMultilingualNeural", "en-US-AndrewMultilingualNeural"],
-  "en-US-EmmaMultilingualNeural": ["id-ID-GadisNeural", "en-US-AvaMultilingualNeural"],
+  "en-US-EmmaMultilingualNeural": ["id-ID-GadisNeural"],
   "en-US-AndrewMultilingualNeural": ["en-US-BrianMultilingualNeural"],
   "en-US-AvaMultilingualNeural": ["en-US-EmmaMultilingualNeural"],
 };
@@ -1638,10 +1717,9 @@ async function synthesizeEdgeSegmentsStrictly(
   }
 
   const rawBuffers = await synthesizeEdgeTurnsResilient(turns);
-  const mpeg1Parts = rawBuffers.map((buf, i) =>
-    transcodeToMpeg1(buf, turns[i].prosody.localTempo)
-  );
-  return Buffer.concat(mpeg1Parts);
+  // Gabungkan frame MPEG2 mentah lalu transcode SEKALI saja ke MPEG1 128kbps agar
+  // tidak ada klik/jeda patah antar-header MP3 dan warna suara neural tetap jernih & alami.
+  return transcodeToMpeg1(Buffer.concat(rawBuffers));
 }
 
 // All-or-Nothing synthesis per engine:
