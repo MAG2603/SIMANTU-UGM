@@ -331,30 +331,8 @@ export function WaveformMonitor() {
         />
       </div>
 
-      {/* Right indicator (hanya tampil saat memuat / mengudara) */}
-      {isActive && (
-        <div className="relative z-10 w-auto sm:w-28 lg:w-36 shrink-0 flex justify-end">
-          {isPreparing && (
-            <div className="flex items-center gap-2">
-              <Loader2 className="w-3.5 h-3.5 text-[#F9BB00] animate-spin" />
-              <span className="text-[11px] font-bold text-white uppercase tracking-[0.12em]">
-                Memuat
-              </span>
-            </div>
-          )}
-          {isPlaying && !isPreparing && (
-            <div className="flex items-center gap-2">
-              <span className="relative flex h-2.5 w-2.5">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75" />
-                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-red-500" />
-              </span>
-              <span className="text-[11px] font-bold text-red-200 uppercase tracking-[0.12em]">
-                Mengudara
-              </span>
-            </div>
-          )}
-        </div>
-      )}
+      {/* Right spacer — menjaga posisi & lebar waveform tetap simetris tanpa teks tambahan */}
+      <div className="relative z-10 w-7 sm:w-36 lg:w-44 shrink-0" aria-hidden="true" />
     </div>
   );
 }
