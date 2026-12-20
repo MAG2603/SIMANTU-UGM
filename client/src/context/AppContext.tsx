@@ -473,9 +473,10 @@ function applySpellingRules(text: string, rules: SpellingRule[], lang: 'id' | 'e
 }
 
 // On-device engine (Supertonic 3) runs inference on CPU and needs adequate timeout.
+// Edge TTS also allows headroom for multi-chunk long announcements with hedged retries.
 const TTS_REQUEST_TIMEOUT_MS: Record<string, number> = {
   supertonic: 300000,
-  edge: 120000,
+  edge: 180000,
 };
 
 interface TtsFetchResult {
@@ -1526,65 +1527,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       };
       const preferredEngine = ttsEngineRef.current;
-      if (preferredEngine === "supertonic") {
-        // Supertonic runs on a single-worker CPU lock; synthesize sequentially to avoid lock contention timeouts
-        let activeEngine = preferredEngine;
-        if (processedId.trim()) {
-          const idRes = await fetchTtsBuffer(processedId, presetId.id, activeEngine, handleFallback, "id");
-          idBuffer = idRes.buffer;
-          activeEngine = idRes.engineUsed;
-        }
-        if (!isSessionActive()) {
-          setIsPreparing(false);
-          return false;
-        }
-        if (processedEn.trim()) {
-          const enRes = await fetchTtsBuffer(processedEn, presetEn.en, activeEngine, handleFallback, "en");
-          enBuffer = enRes.buffer;
-          if (idBuffer && enRes.engineUsed !== activeEngine && processedId.trim()) {
-            const alignedId = await fetchTtsBuffer(processedId, presetId.id, enRes.engineUsed, handleFallback, "id");
-            idBuffer = alignedId.buffer;
-          }
-        }
-      } else {
-        let idRes: TtsFetchResult | null = null;
-        let enRes: TtsFetchResult | null = null;
-        const fetches: Promise<void>[] = [];
-        if (processedId.trim()) {
-          fetches.push(
-            fetchTtsBuffer(processedId, presetId.id, preferredEngine, handleFallback, "id").then((r) => {
-              idRes = r;
-              idBuffer = r.buffer;
-            })
-          );
-        }
-        if (processedEn.trim()) {
-          fetches.push(
-            fetchTtsBuffer(processedEn, presetEn.en, preferredEngine, handleFallback, "en").then((r) => {
-              enRes = r;
-              enBuffer = r.buffer;
-            })
-          );
-        }
-        await Promise.all(fetches);
-
-        // Pastikan satu siaran dwibahasa (ID + EN) selalu memakai 1 mesin suara yang sama
-        // (mis. jika satu sisi terbaca dari cache Edge sementara sisi lain gagal jaringan & jatuh ke Supertonic)
-        if (idRes && enRes && isSessionActive()) {
-          const rId = idRes as TtsFetchResult;
-          const rEn = enRes as TtsFetchResult;
-          if (rId.engineUsed !== rEn.engineUsed) {
-            const unifiedEngine =
-              rId.engineUsed !== preferredEngine ? rId.engineUsed : rEn.engineUsed;
-            if (rId.engineUsed !== unifiedEngine && processedId.trim()) {
-              const alignedId = await fetchTtsBuffer(processedId, presetId.id, unifiedEngine, handleFallback, "id");
-              idBuffer = alignedId.buffer;
-            }
-            if (rEn.engineUsed !== unifiedEngine && processedEn.trim() && isSessionActive()) {
-              const alignedEn = await fetchTtsBuffer(processedEn, presetEn.en, unifiedEngine, handleFallback, "en");
-              enBuffer = alignedEn.buffer;
-            }
-          }
+      // Sintesis berurutan ID -> EN untuk semua mesin (Edge maupun Supertonic):
+      // 1. Mencegah burst 2 koneksi WebSocket paralel ke Microsoft Edge (mengurangi CLOSE 1006).
+      // 2. Jika ID jatuh ke Supertonic (mis. offline), EN langsung memakai Supertonic tanpa buang waktu.
+      // 3. Jika ID datang dari cache Edge lalu EN jatuh ke Supertonic, ID diselaraskan agar konsisten.
+      let activeEngine = preferredEngine;
+      if (processedId.trim()) {
+        const idRes = await fetchTtsBuffer(processedId, presetId.id, activeEngine, handleFallback, "id");
+        idBuffer = idRes.buffer;
+        activeEngine = idRes.engineUsed;
+      }
+      if (!isSessionActive()) {
+        setIsPreparing(false);
+        return false;
+      }
+      if (processedEn.trim()) {
+        const enRes = await fetchTtsBuffer(processedEn, presetEn.en, activeEngine, handleFallback, "en");
+        enBuffer = enRes.buffer;
+        if (idBuffer && enRes.engineUsed !== activeEngine && processedId.trim() && isSessionActive()) {
+          const alignedId = await fetchTtsBuffer(processedId, presetId.id, enRes.engineUsed, handleFallback, "id");
+          idBuffer = alignedId.buffer;
         }
       }
     } catch (err) {

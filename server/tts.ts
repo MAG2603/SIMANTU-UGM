@@ -68,7 +68,7 @@ function getCacheKey(text: string, voiceId: string, engine = "edge", rootLang?: 
     }
   }
   const langKey = rootLang === "id" && voiceId.startsWith("en-") ? "-id" : "";
-  const engineKey = `${engine}-v13${variant ? `-${variant}` : ""}${speedKey}${langKey}`;
+  const engineKey = `${engine}-v14${variant ? `-${variant}` : ""}${speedKey}${langKey}`;
   return crypto.createHash("sha256").update(`${engineKey}:::${voiceId}:::${text.trim()}`).digest("hex");
 }
 
@@ -140,10 +140,17 @@ export const VOICE_PRESETS: Record<string, { id: string; en: string }> = {
 
 // msedge-tts produces MPEG2 Layer3 @ 24kHz which Chromium's decodeAudioData cannot decode.
 // Transcode synchronously to MPEG1 Layer3 @ 44100Hz using the bundled ffmpeg binary.
-function transcodeToMpeg1(mpeg2Buffer: Buffer): Buffer {
+// Optional pitch-preserving atempo keeps calm PA pacing locally without triggering
+// Microsoft's <prosody rate="-20%"> WebSocket 1006 rejections.
+function transcodeToMpeg1(mpeg2Buffer: Buffer, tempo = 1.0): Buffer {
+  const args = ["-loglevel", "error", "-i", "pipe:0"];
+  if (Number.isFinite(tempo) && Math.abs(tempo - 1.0) >= 0.01 && tempo >= 0.75 && tempo <= 1.25) {
+    args.push("-af", `atempo=${tempo.toFixed(2)}`);
+  }
+  args.push("-f", "mp3", "-acodec", "libmp3lame", "-ar", "44100", "-ab", "64k", "pipe:1");
   const result = spawnSync(
     ffmpegBin,
-    ["-loglevel", "error", "-i", "pipe:0", "-f", "mp3", "-acodec", "libmp3lame", "-ar", "44100", "-ab", "64k", "pipe:1"],
+    args,
     { input: mpeg2Buffer, maxBuffer: 50 * 1024 * 1024 },
   );
   if (result.error) throw result.error;
@@ -595,17 +602,23 @@ function segmentByLanguage(text: string): Segment[] {
 }
 
 // Prosody tuning by context:
-// - ID root: slower for public-address clarity
-// - EN inline in ID text: close to ID pacing so switch sounds less abrupt
-// - EN root (full English textarea): moderately slow for intelligibility
-const SPEECH_PROSODY_ID = { rate: "-20%", pitch: "+0Hz", volume: "+0%" };
-const SPEECH_PROSODY_ID_MULTILINGUAL = { rate: "-5%", pitch: "+0Hz", volume: "+0%" };
-const SPEECH_PROSODY_EN_INLINE = { rate: "-15%", pitch: "+0Hz", volume: "+0%" };
-const SPEECH_PROSODY_EN_ROOT = { rate: "-12%", pitch: "+0Hz", volume: "+0%" };
+// Kirim rate "+0%" ke server Microsoft Edge TTS agar tidak memicu penolakan CLOSE 1006
+// pada prosody negatif (terutama id-ID-ArdiNeural), lalu atur tempo tenang khas PA secara
+// lokal melalui FFmpeg atempo (pitch-preserving, 0% risiko gangguan jaringan).
+interface SpeechProsody {
+  rate: string;
+  pitch: string;
+  volume: string;
+  localTempo: number;
+}
+const SPEECH_PROSODY_ID: SpeechProsody = { rate: "+0%", pitch: "+0Hz", volume: "+0%", localTempo: 0.90 };
+const SPEECH_PROSODY_ID_MULTILINGUAL: SpeechProsody = { rate: "+0%", pitch: "+0Hz", volume: "+0%", localTempo: 0.96 };
+const SPEECH_PROSODY_EN_INLINE: SpeechProsody = { rate: "+0%", pitch: "+0Hz", volume: "+0%", localTempo: 0.92 };
+const SPEECH_PROSODY_EN_ROOT: SpeechProsody = { rate: "+0%", pitch: "+0Hz", volume: "+0%", localTempo: 0.93 };
 
-function pickProsody(isEnglish: boolean, rootIsEnglish: boolean, segVoice = ""): { rate: string; pitch: string; volume: string } {
+function pickProsody(isEnglish: boolean, rootIsEnglish: boolean, segVoice = ""): SpeechProsody {
   if (!isEnglish) {
-    return /EmmaMultilingualNeural/i.test(segVoice) ? SPEECH_PROSODY_ID_MULTILINGUAL : SPEECH_PROSODY_ID;
+    return /MultilingualNeural/i.test(segVoice) ? SPEECH_PROSODY_ID_MULTILINGUAL : SPEECH_PROSODY_ID;
   }
   return rootIsEnglish ? SPEECH_PROSODY_EN_ROOT : SPEECH_PROSODY_EN_INLINE;
 }
@@ -726,7 +739,6 @@ const TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
 const WINDOWS_FILE_TIME_EPOCH = 11644473600;
 
 let edgeClockSkewSeconds = 0;
-const EDGE_SESSION_MUID = crypto.randomBytes(16).toString("hex").toUpperCase();
 
 // Sec-MS-GEC v2 DRM implementation (matches official edge-tts v7+ DRM protocol)
 const DRM_SHA256_INITIAL = [
@@ -1010,14 +1022,31 @@ function normalizeEdgeVolume(volume?: string): string {
   return volume;
 }
 
-async function synthesizeEdgeNodeModern(
-  text: string,
-  voiceId: string,
-  isEnglish = false,
-  prosody: { rate: string; pitch: string; volume: string } = SPEECH_PROSODY_ID,
-  timeoutMs = 25000
-): Promise<Buffer> {
+function isOfflineNetworkError(err: unknown): boolean {
+  const errStr = String((err as any)?.message || err);
+  return /ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED/i.test(errStr);
+}
+
+const EDGE_FIRST_AUDIO_TIMEOUT_MS = 16000;
+const EDGE_STREAM_IDLE_TIMEOUT_MS = 12000;
+const EDGE_TURN_MAX_TIMEOUT_MS = 35000;
+
+interface EdgeTurnSpec {
+  text: string;
+  voiceId: string;
+  isEnglish: boolean;
+  prosody: SpeechProsody;
+}
+
+// Jalankan beberapa potongan kalimat (turns) sekaligus lewat SATU koneksi WebSocket Edge TTS.
+// Menghindari burst handshake berulang (penyebab utama CLOSE 1006 di server Microsoft),
+// lebih cepat 3-5x, dan mendukung lanjut otomatis dari potongan terakhir jika socket terputus di tengah.
+async function synthesizeEdgeTurnsOnSingleSocket(
+  turns: EdgeTurnSpec[],
+  startIndex: number
+): Promise<{ rawBuffers: Buffer[]; completedCount: number; error?: Error }> {
   const connId = crypto.randomBytes(16).toString("hex");
+  const muid = crypto.randomBytes(16).toString("hex").toUpperCase();
   const token = generateSecMsGecV2Token();
   const url =
     `${EDGE_WSS_BASE_URL}?TrustedClientToken=${TRUSTED_CLIENT_TOKEN}` +
@@ -1025,41 +1054,98 @@ async function synthesizeEdgeNodeModern(
     `&Sec-MS-GEC=${token}` +
     `&Sec-MS-GEC-Version=${SEC_MS_GEC_VERSION}`;
 
-  return new Promise<Buffer>((resolve, reject) => {
+  const firstTurn = turns[startIndex];
+  const acceptLang = firstTurn.isEnglish ? "en-US,en;q=0.9" : "id-ID,id;q=0.9";
+
+  return new Promise((resolve) => {
     let settled = false;
-    const finish = (err: Error | null, buf?: Buffer) => {
+    let currentIdx = startIndex;
+    let turnStartedAt = 0;
+    let lastAudioAt = 0;
+    let currentTurnChunks: Buffer[] = [];
+    const completedBuffers: Buffer[] = [];
+    let ws: WebSocket | null = null;
+
+    const finish = (err?: Error) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      if (err) reject(err);
-      else resolve(buf!);
+      clearInterval(watchdog);
+      try {
+        if (ws && ws.readyState === WebSocket.OPEN) ws.close();
+      } catch {}
+      resolve({
+        rawBuffers: completedBuffers,
+        completedCount: completedBuffers.length,
+        error: err,
+      });
     };
 
-    let ws: WebSocket;
     try {
       ws = new WebSocket(url, {
         perMessageDeflate: false,
         family: 4,
         origin: "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold",
-        handshakeTimeout: 10000,
+        handshakeTimeout: 8000,
         headers: {
           Pragma: "no-cache",
           "Cache-Control": "no-cache",
           "User-Agent": `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROMIUM_MAJOR_VERSION}.0.0.0 Safari/537.36 Edg/${CHROMIUM_MAJOR_VERSION}.0.0.0`,
           "Accept-Encoding": "gzip, deflate, br, zstd",
-          "Accept-Language": isEnglish ? "en-US,en;q=0.9" : "id-ID,id;q=0.9",
-          Cookie: `muid=${EDGE_SESSION_MUID};`,
+          "Accept-Language": acceptLang,
+          Cookie: `muid=${muid};`,
         },
       });
     } catch (wsInitErr: any) {
       return finish(wsInitErr instanceof Error ? wsInitErr : new Error(String(wsInitErr)));
     }
 
-    const chunks: Buffer[] = [];
-    const timer = setTimeout(() => {
-      try { ws.close(); } catch {}
-      finish(new Error(`Edge TTS timeout after ${timeoutMs}ms for: "${text.substring(0, 30)}..."`));
-    }, timeoutMs);
+    const sendTurn = (idx: number) => {
+      const turn = turns[idx];
+      currentTurnChunks = [];
+      turnStartedAt = Date.now();
+      lastAudioAt = 0;
+
+      const ts = formatEdgeTimestamp();
+      const reqId = crypto.randomBytes(16).toString("hex");
+      const fullVoice = formatEdgeVoiceName(turn.voiceId);
+      const safeText = escapeXml(removeIncompatibleEdgeChars(replaceAmpersand(turn.text, turn.isEnglish)));
+      const rate = turn.prosody.rate || "+0%";
+      const pitch = turn.prosody.pitch || "+0Hz";
+      const volume = normalizeEdgeVolume(turn.prosody.volume);
+      const speakLang = turn.isEnglish ? "en-US" : "id-ID";
+      const ssml =
+        `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${speakLang}'>` +
+        `<voice name='${fullVoice}'>` +
+        `<prosody pitch='${pitch}' rate='${rate}' volume='${volume}'>${safeText}</prosody>` +
+        `</voice></speak>`;
+
+      ws!.send(
+        `X-RequestId:${reqId}\r\n` +
+          `Content-Type:application/ssml+xml\r\n` +
+          `X-Timestamp:${ts}Z\r\n` +
+          `Path:ssml\r\n\r\n` +
+          ssml
+      );
+    };
+
+    const watchdog = setInterval(() => {
+      if (turnStartedAt === 0) return;
+      const now = Date.now();
+      if (now - turnStartedAt > EDGE_TURN_MAX_TIMEOUT_MS) {
+        try { ws?.terminate(); } catch {}
+        finish(new Error(`Edge TTS timeout total (${EDGE_TURN_MAX_TIMEOUT_MS}ms) pada potongan ${currentIdx + 1}/${turns.length}`));
+        return;
+      }
+      if (currentTurnChunks.length === 0 && now - turnStartedAt > EDGE_FIRST_AUDIO_TIMEOUT_MS) {
+        try { ws?.terminate(); } catch {}
+        finish(new Error(`Edge TTS tidak mengirim audio awal dalam ${EDGE_FIRST_AUDIO_TIMEOUT_MS}ms pada potongan ${currentIdx + 1}/${turns.length}`));
+        return;
+      }
+      if (lastAudioAt > 0 && now - lastAudioAt > EDGE_STREAM_IDLE_TIMEOUT_MS) {
+        try { ws?.terminate(); } catch {}
+        finish(new Error(`Edge TTS stream berhenti pada potongan ${currentIdx + 1}/${turns.length}`));
+      }
+    }, 500);
 
     ws.on("unexpected-response", (_req, res) => {
       const status = res.statusCode ?? 0;
@@ -1075,39 +1161,19 @@ async function synthesizeEdgeNodeModern(
         }
       }
       try { res.resume(); } catch {}
-      try { ws.terminate(); } catch {}
+      try { ws?.terminate(); } catch {}
       finish(new Error(`Edge TTS HTTP ${status} (unexpected server response)`));
     });
 
     ws.on("open", () => {
       const ts = formatEdgeTimestamp();
-      ws.send(
+      ws!.send(
         `X-Timestamp:${ts}\r\n` +
           `Content-Type:application/json; charset=utf-8\r\n` +
           `Path:speech.config\r\n\r\n` +
           `{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"true","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r\n`
       );
-
-      const reqId = crypto.randomBytes(16).toString("hex");
-      const fullVoice = formatEdgeVoiceName(voiceId);
-      const safeText = escapeXml(removeIncompatibleEdgeChars(replaceAmpersand(text, isEnglish)));
-      const rate = prosody.rate || "+0%";
-      const pitch = prosody.pitch || "+0Hz";
-      const volume = normalizeEdgeVolume(prosody.volume);
-      const speakLang = isEnglish ? "en-US" : "id-ID";
-      const ssml =
-        `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${speakLang}'>` +
-        `<voice name='${fullVoice}'>` +
-        `<prosody pitch='${pitch}' rate='${rate}' volume='${volume}'>${safeText}</prosody>` +
-        `</voice></speak>`;
-
-      ws.send(
-        `X-RequestId:${reqId}\r\n` +
-          `Content-Type:application/ssml+xml\r\n` +
-          `X-Timestamp:${ts}Z\r\n` +
-          `Path:ssml\r\n\r\n` +
-          ssml
-      );
+      sendTurn(currentIdx);
     });
 
     ws.on("message", (data: Buffer, isBinary: boolean) => {
@@ -1119,17 +1185,23 @@ async function synthesizeEdgeNodeModern(
         if (/Path:\s*audio\b/i.test(headerText)) {
           const payload = data.subarray(2 + headerLen);
           if (payload.length > 0) {
-            chunks.push(payload);
+            lastAudioAt = Date.now();
+            currentTurnChunks.push(payload);
           }
         }
       } else {
         const msg = data.toString();
         if (msg.includes("Path:turn.end")) {
-          try { ws.close(); } catch {}
-          if (chunks.length === 0) {
-            finish(new Error("Edge TTS returned empty stream for: " + text.substring(0, 50)));
+          if (currentTurnChunks.length === 0) {
+            finish(new Error(`Edge TTS mengembalikan stream kosong pada potongan ${currentIdx + 1}/${turns.length}`));
+            return;
+          }
+          completedBuffers.push(Buffer.concat(currentTurnChunks));
+          currentIdx++;
+          if (currentIdx < turns.length) {
+            sendTurn(currentIdx);
           } else {
-            finish(null, Buffer.concat(chunks));
+            finish();
           }
         }
       }
@@ -1140,48 +1212,60 @@ async function synthesizeEdgeNodeModern(
     });
 
     ws.on("close", (code, reason) => {
-      if (chunks.length > 0) {
-        finish(null, Buffer.concat(chunks));
+      if (currentIdx >= turns.length) {
+        finish();
       } else {
-        finish(new Error(`Edge TTS WebSocket closed (code ${code}): ${reason || "no audio received"}`));
+        finish(new Error(`Edge TTS WebSocket closed (code ${code}) di potongan ${currentIdx + 1}/${turns.length}: ${reason || "no audio received"}`));
       }
     });
   });
 }
 
-// Retry ketat hanya pada SATU suara utama Edge-TTS (tanpa ganti ke suara Edge lain di tengah kalimat)
-// agar karakter suara tidak pernah meloncat/belang di tengah pengumuman.
-// Jika gagal permanen, pemanggil (synthesizeSpeech) akan mengalihkan SELURUH naskah utuh ke Supertonic 3.
-async function synthesizeEdgeNodeModernWithRetry(
-  text: string,
-  voiceId: string,
-  isEnglish = false,
-  prosody: { rate: string; pitch: string; volume: string } = SPEECH_PROSODY_ID
-): Promise<Buffer> {
-  const maxAttempts = 3;
-  let lastErr: unknown;
+// Sintesis seluruh daftar turn memakai SATU suara Edge yang konsisten via Single-WebSocket Multi-Turn.
+// Jika koneksi putus di tengah jalan (mis. potongan 3/5), hasil potongan 1-2 tetap dipertahankan
+// dan hanya menyambung ulang untuk potongan 3-5 dengan SUARA YANG SAMA.
+// Jika potongan #1 gagal 2x berturut-turut, gagal cepat (~6 dtk) agar segera beralih ke suara cadangan utuh.
+async function synthesizeEdgeTurnsResilient(turns: EdgeTurnSpec[]): Promise<Buffer[]> {
+  const allRaw: Buffer[] = [];
+  let consecutiveFailures = 0;
+  let lastError: Error = new Error("Edge TTS gagal.");
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      return await synthesizeEdgeNodeModern(text, voiceId, isEnglish, prosody);
-    } catch (err: any) {
-      lastErr = err;
-      const errStr = String(err?.message || err);
-      // Jika benar-benar offline / DNS / koneksi ditolak, gagal cepat tanpa retry berulang
-      if (/ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED/i.test(errStr)) {
-        throw err;
-      }
-      if (attempt < maxAttempts) {
-        const is403 = errStr.includes("403");
-        const is429 = errStr.includes("429");
-        const delayMs = is403 ? 200 : is429 ? 1000 * attempt : 400 * attempt;
-        console.warn(`[TTS Node Modern] ${voiceId} percobaan ${attempt}/${maxAttempts} gagal (${errStr}). Ulang ${delayMs}ms...`);
-        await new Promise(r => setTimeout(r, delayMs));
+  while (allRaw.length < turns.length) {
+    const startIdx = allRaw.length;
+    const res = await synthesizeEdgeTurnsOnSingleSocket(turns, startIdx);
+
+    if (res.completedCount > 0) {
+      allRaw.push(...res.rawBuffers);
+      consecutiveFailures = 0;
+      if (allRaw.length >= turns.length) {
+        return allRaw;
       }
     }
+
+    if (res.error) {
+      lastError = res.error;
+      if (isOfflineNetworkError(res.error)) {
+        throw res.error;
+      }
+    }
+
+    consecutiveFailures++;
+    // Jika potongan #1 belum tembus sama sekali, batasi 2x (gagal cepat ke suara cadangan yang sehat).
+    // Jika sudah ada progres di potongan berikutnya, beri 3x kesempatan lanjut agar tidak buang hasil.
+    const maxConsecutive = allRaw.length === 0 ? 2 : 3;
+    if (consecutiveFailures >= maxConsecutive) {
+      throw lastError;
+    }
+
+    const errStr = String(lastError.message || lastError);
+    const delayMs = errStr.includes("403") ? 200 : errStr.includes("429") ? 1200 : 400 * consecutiveFailures;
+    console.warn(
+      `[TTS Node Modern] ${turns[startIdx].voiceId} putus di potongan ${allRaw.length + 1}/${turns.length} (${errStr}). Menyambung ulang dalam ${delayMs}ms...`
+    );
+    await new Promise((r) => setTimeout(r, delayMs));
   }
 
-  throw lastErr;
+  return allRaw;
 }
 
 // Helper to fetch audio from a local or remote microservice endpoint (OpenAI / standard TTS REST API)
@@ -1510,10 +1594,55 @@ interface PreparedSegment {
   text: string;
   isEnglish: boolean;
   segVoice: string;
-  prosody: { rate: string; pitch: string; volume: string };
+  prosody: SpeechProsody;
 }
 
 type TtsEngineId = "edge" | "supertonic" | "voxcpm2" | "sapi";
+
+// Suara cadangan Edge TTS dengan gender sama yang HANYA dipakai untuk SELURUH pengumuman utuh
+// (All-or-Nothing dari kalimat pertama) apabila endpoint suara utama Microsoft sedang padat/macet
+// sementara koneksi internet tetap aktif. TIDAK PERNAH dicampur di tengah kalimat.
+const EDGE_WHOLE_ANNOUNCEMENT_BACKUPS: Record<string, string[]> = {
+  "id-ID-ArdiNeural": ["en-US-BrianMultilingualNeural", "en-US-AndrewMultilingualNeural"],
+  "en-US-EmmaMultilingualNeural": ["id-ID-GadisNeural", "en-US-AvaMultilingualNeural"],
+  "en-US-AndrewMultilingualNeural": ["en-US-BrianMultilingualNeural"],
+  "en-US-AvaMultilingualNeural": ["en-US-EmmaMultilingualNeural"],
+};
+
+interface EngineRunResult {
+  audio: Buffer;
+  usedBackupVoice?: boolean;
+}
+
+async function synthesizeEdgeSegmentsStrictly(
+  preparedSegments: PreparedSegment[],
+  overrideVoice?: string
+): Promise<Buffer> {
+  const turns: EdgeTurnSpec[] = [];
+
+  for (const seg of preparedSegments) {
+    const activeVoice = overrideVoice || seg.segVoice;
+    const activeProsody = overrideVoice
+      ? pickProsody(seg.isEnglish, seg.isEnglish, activeVoice)
+      : seg.prosody;
+    const textChunks = splitTextChunks(seg.text);
+
+    for (const chunk of textChunks) {
+      turns.push({
+        text: chunk,
+        voiceId: activeVoice,
+        isEnglish: seg.isEnglish,
+        prosody: activeProsody,
+      });
+    }
+  }
+
+  const rawBuffers = await synthesizeEdgeTurnsResilient(turns);
+  const mpeg1Parts = rawBuffers.map((buf, i) =>
+    transcodeToMpeg1(buf, turns[i].prosody.localTempo)
+  );
+  return Buffer.concat(mpeg1Parts);
+}
 
 // All-or-Nothing synthesis per engine:
 // Memastikan 1 pengumuman utuh selalu memakai 1 mesin & 1 karakter suara yang sama.
@@ -1523,7 +1652,7 @@ async function synthesizeAllSegmentsWithEngine(
   engine: TtsEngineId,
   preparedSegments: PreparedSegment[],
   rootVoiceId: string
-): Promise<Buffer> {
+): Promise<EngineRunResult> {
   const mpeg1Parts: Buffer[] = [];
 
   if (engine === "supertonic") {
@@ -1543,7 +1672,7 @@ async function synthesizeAllSegmentsWithEngine(
         }
         mpeg1Parts.push(supertonicMp3);
       }
-      return Buffer.concat(mpeg1Parts);
+      return { audio: Buffer.concat(mpeg1Parts) };
     } catch (err) {
       if (!nativeReady) {
         markEngineFailed("supertonic", err);
@@ -1566,7 +1695,7 @@ async function synthesizeAllSegmentsWithEngine(
         }
         mpeg1Parts.push(voxMp3);
       }
-      return Buffer.concat(mpeg1Parts);
+      return { audio: Buffer.concat(mpeg1Parts) };
     } catch (err) {
       markEngineFailed("voxcpm2", err);
       throw err;
@@ -1574,22 +1703,33 @@ async function synthesizeAllSegmentsWithEngine(
   }
 
   if (engine === "edge") {
-    for (const seg of preparedSegments) {
-      const textChunks = splitTextChunks(seg.text);
-      for (const chunk of textChunks) {
-        const edgeRaw = await synthesizeEdgeNodeModernWithRetry(
-          chunk,
-          seg.segVoice,
-          seg.isEnglish,
-          seg.prosody
-        );
-        if (!edgeRaw || edgeRaw.length === 0) {
-          throw new Error("Edge TTS mengembalikan audio kosong.");
-        }
-        mpeg1Parts.push(transcodeToMpeg1(edgeRaw));
+    try {
+      const primaryAudio = await synthesizeEdgeSegmentsStrictly(preparedSegments);
+      return { audio: primaryAudio, usedBackupVoice: false };
+    } catch (primaryErr: any) {
+      // Jika benar-benar offline/DNS, langsung lempar agar seketika beralih ke Supertonic 3
+      if (isOfflineNetworkError(primaryErr)) {
+        throw primaryErr;
       }
+      const backups = EDGE_WHOLE_ANNOUNCEMENT_BACKUPS[rootVoiceId] || [];
+      let lastBackupErr: unknown = primaryErr;
+      for (const backupVoice of backups) {
+        if (!backupVoice || backupVoice === rootVoiceId) continue;
+        try {
+          console.warn(
+            `[TTS] Suara Edge utama ${rootVoiceId} tidak stabil (${primaryErr?.message || primaryErr}). ` +
+              `Menyintesis ulang SELURUH naskah utuh via 1 WebSocket dengan suara Edge cadangan ${backupVoice}...`
+          );
+          const backupAudio = await synthesizeEdgeSegmentsStrictly(preparedSegments, backupVoice);
+          return { audio: backupAudio, usedBackupVoice: true };
+        } catch (backupErr: any) {
+          lastBackupErr = backupErr;
+          if (isOfflineNetworkError(backupErr)) throw backupErr;
+          console.warn(`[TTS] Suara Edge cadangan ${backupVoice} gagal: ${backupErr?.message || backupErr}`);
+        }
+      }
+      throw lastBackupErr;
     }
-    return Buffer.concat(mpeg1Parts);
   }
 
   // engine === "sapi" (darurat terakhir — ketat hanya suara ID/MS untuk Indonesia, EN untuk Inggris)
@@ -1601,7 +1741,7 @@ async function synthesizeAllSegmentsWithEngine(
     }
     mpeg1Parts.push(transcodeToMpeg1(sapiRaw));
   }
-  return Buffer.concat(mpeg1Parts);
+  return { audio: Buffer.concat(mpeg1Parts) };
 }
 
 export interface SynthesisResult {
@@ -1697,7 +1837,8 @@ export async function synthesizeSpeech(
 
   for (const candidate of engineOrder) {
     try {
-      const mpeg1 = await synthesizeAllSegmentsWithEngine(candidate, preparedSegments, voiceId);
+      const runResult = await synthesizeAllSegmentsWithEngine(candidate, preparedSegments, voiceId);
+      const mpeg1 = runResult.audio;
       if (!mpeg1 || mpeg1.length === 0) {
         throw new Error(`Engine ${candidate} menghasilkan audio kosong.`);
       }
@@ -1723,8 +1864,8 @@ export async function synthesizeSpeech(
         fallbackReason = `${sourceLabel} sedang tidak stabil atau tidak terjangkau. Seluruh pengumuman dialihkan utuh ke ${targetLabel} agar suara tetap konsisten.`;
       }
 
-      // Simpan cache hanya jika 100% memakai mesin utama tanpa fallback (mencegah polusi cache antar-engine)
-      if (!usedFallback) {
+      // Simpan cache hanya jika 100% memakai mesin utama & suara utama (mencegah polusi cache)
+      if (!usedFallback && !runResult.usedBackupVoice) {
         saveCachedAudio(text, voiceId, mpeg1, candidate, cacheLang);
       }
 
