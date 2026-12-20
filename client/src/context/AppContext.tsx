@@ -17,11 +17,19 @@ export interface SpellingRule {
 }
 
 const DEFAULT_SPELLING_RULES: SpellingRule[] = [
-  { id: "default-ugm", from: "UGM", to: "U G M", enabled: true, lang: "id" },
-  { id: "default-l1", from: "L1", to: "L Satu", enabled: true, lang: "id" },
-  { id: "default-l5", from: "L5", to: "L Lima", enabled: true, lang: "id" },
-  { id: "default-etd", from: "ETD", to: "E T D", enabled: true, lang: "id" },
-  { id: "default-wib", from: "WIB", to: "Waktu Indonesia Barat", enabled: true, lang: "id" },
+  { id: "default-ugm-both", from: "UGM", to: "U G M", enabled: true, lang: "both" },
+  { id: "default-l1-id", from: "L1", to: "Lantai Satu", enabled: true, lang: "id" },
+  { id: "default-l2-id", from: "L2", to: "Lantai Dua", enabled: true, lang: "id" },
+  { id: "default-l3-id", from: "L3", to: "Lantai Tiga", enabled: true, lang: "id" },
+  { id: "default-l4-id", from: "L4", to: "Lantai Empat", enabled: true, lang: "id" },
+  { id: "default-l5-id", from: "L5", to: "Lantai Lima", enabled: true, lang: "id" },
+  { id: "default-l1-en", from: "L1", to: "Level One", enabled: true, lang: "en" },
+  { id: "default-l2-en", from: "L2", to: "Level Two", enabled: true, lang: "en" },
+  { id: "default-l3-en", from: "L3", to: "Level Three", enabled: true, lang: "en" },
+  { id: "default-l4-en", from: "L4", to: "Level Four", enabled: true, lang: "en" },
+  { id: "default-l5-en", from: "L5", to: "Level Five", enabled: true, lang: "en" },
+  { id: "default-etd-both", from: "ETD", to: "E T D", enabled: true, lang: "both" },
+  { id: "default-wib-id", from: "WIB", to: "Waktu Indonesia Barat", enabled: true, lang: "id" },
   { id: "default-amp-id", from: "&", to: "dan", enabled: true, lang: "id" },
   { id: "default-amp-en", from: "&", to: "and", enabled: true, lang: "en" },
 ];
@@ -299,12 +307,34 @@ interface AppContextType {
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
-// Module-level volume store so gain is correct even before first playback
-let _pendingVolume = 1.0;
+// Module-level volume store initialized from saved setting so gain is accurate before first playback
+function readInitialVolumeFraction(): number {
+  try {
+    const stored = localStorage.getItem("simantu_volume");
+    if (stored === null) return 1.0;
+    const parsed = parseInt(stored, 10);
+    if (!Number.isFinite(parsed)) return 1.0;
+    return Math.min(100, Math.max(0, parsed)) / 100;
+  } catch {
+    return 1.0;
+  }
+}
+let _pendingVolume = readInitialVolumeFraction();
 
 function getAudioContext(): AudioContext {
   if (!(window as any).__simantuAudioCtx) {
-    (window as any).__simantuAudioCtx = new AudioContext();
+    const ctx = new AudioContext();
+    (window as any).__simantuAudioCtx = ctx;
+    // Apply persisted output device immediately when AudioContext is first created
+    try {
+      const savedOutputId = localStorage.getItem("simantu_output_id") || "";
+      if (savedOutputId && typeof (ctx as any).setSinkId === "function") {
+        (ctx as any).setSinkId(savedOutputId).catch((e: Error) => {
+          console.warn("[SIMANTU] Saved setSinkId failed, reverting to default:", e.message);
+          (ctx as any).setSinkId?.("default").catch(() => {});
+        });
+      }
+    } catch {}
   }
   return (window as any).__simantuAudioCtx;
 }
@@ -324,10 +354,11 @@ function getAnalyserNode(): AnalyserNode {
   if (!(window as any).__simantuAnalyser) {
     const ctx = getAudioContext();
     const analyser = ctx.createAnalyser();
-    analyser.fftSize = 1024;
-    analyser.smoothingTimeConstant = 0.3;
-    analyser.minDecibels = -90;
-    analyser.maxDecibels = -10;
+    // fftSize 2048 gives ~21.5 Hz/bin at 44.1 kHz for accurate voice formant visualization
+    analyser.fftSize = 2048;
+    analyser.smoothingTimeConstant = 0.45;
+    analyser.minDecibels = -85;
+    analyser.maxDecibels = -12;
     analyser.connect(getGainNode()); // → GainNode → destination
     (window as any).__simantuAnalyser = analyser;
   }
@@ -345,12 +376,18 @@ async function fetchAndDecode(url: string): Promise<AudioBuffer> {
 }
 
 // Play a decoded AudioBuffer through the analyser to speakers.
-function playBuffer(
+async function playBuffer(
   buffer: AudioBuffer,
   nodeRef: React.MutableRefObject<AudioBufferSourceNode | null>
 ): Promise<void> {
   const ctx = getAudioContext();
-  if (ctx.state === "suspended") ctx.resume();
+  if (ctx.state === "suspended") {
+    try {
+      await ctx.resume();
+    } catch (e) {
+      console.warn("[SIMANTU] AudioContext resume failed:", e);
+    }
+  }
   const analyser = getAnalyserNode();
   const source = ctx.createBufferSource();
   source.buffer = buffer;
@@ -441,6 +478,12 @@ const TTS_REQUEST_TIMEOUT_MS: Record<string, number> = {
   edge: 120000,
 };
 
+interface TtsFetchResult {
+  buffer: AudioBuffer;
+  engineUsed: string;
+  fallbackReason?: string;
+}
+
 // Synthesize TTS on server (returns MPEG1 L3 after transcoding), decode via Web Audio API.
 async function fetchTtsBuffer(
   text: string,
@@ -448,7 +491,7 @@ async function fetchTtsBuffer(
   engine = "edge",
   onFallback?: (reason: string) => void,
   lang?: "id" | "en"
-): Promise<AudioBuffer> {
+): Promise<TtsFetchResult> {
   const ctx = getAudioContext();
   const timeoutMs = TTS_REQUEST_TIMEOUT_MS[engine] ?? 180000;
   const controller = new AbortController();
@@ -470,16 +513,20 @@ async function fetchTtsBuffer(
       }
       throw new Error(errMsg);
     }
+    const engineUsed = (res.headers.get("X-TTS-Engine-Used") || engine).toLowerCase();
     const fallbackHeader = res.headers.get("X-TTS-Fallback-Reason");
-    if (fallbackHeader && onFallback) {
+    let decodedFallback: string | undefined;
+    if (fallbackHeader) {
       try {
-        onFallback(decodeURIComponent(fallbackHeader));
+        decodedFallback = decodeURIComponent(fallbackHeader);
       } catch {
-        onFallback(fallbackHeader);
+        decodedFallback = fallbackHeader;
       }
+      if (onFallback) onFallback(decodedFallback);
     }
     const ab = await res.arrayBuffer();
-    return await ctx.decodeAudioData(ab);
+    const buffer = await ctx.decodeAudioData(ab);
+    return { buffer, engineUsed, fallbackReason: decodedFallback };
   } catch (err) {
     if ((err as Error)?.name === "AbortError") {
       throw new Error(
@@ -912,6 +959,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       const audio = new Audio(track.data);
       audio.volume = outroVolumeRef.current;
+      if (audioOutputId && typeof (audio as any).setSinkId === "function") {
+        try {
+          await (audio as any).setSinkId(audioOutputId);
+        } catch (_) { }
+      }
       audio.onended = () => stopMusicPreview();
       audio.onerror = () => stopMusicPreview();
       previewAudioRef.current = audio;
@@ -921,7 +973,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       console.warn("Preview audio error:", e);
       stopMusicPreview();
     }
-  }, [activeMusicPreviewId, musicTracks, stopMusicPreview]);
+  }, [activeMusicPreviewId, audioOutputId, musicTracks, stopMusicPreview]);
 
   const stopOutroMusic = useCallback(() => {
     outroPlaylistRef.current = [];
@@ -1429,6 +1481,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     // Stop any active music preview so it never overlaps with an announcement
     stopMusicPreview();
 
+    // Unlock/resume AudioContext immediately inside the user gesture BEFORE async TTS fetch
+    // so long TTS requests (e.g. 20s+ cold synthesis) never lose browser audio activation.
+    try {
+      const ctx = getAudioContext();
+      if (ctx.state === "suspended") {
+        void ctx.resume().catch(() => {});
+      }
+      if (_pendingVolume <= 0) {
+        toast({
+          title: "Volume Siaran 0%",
+          description: "Suara tidak akan terdengar karena volume di menu Settings sedang 0%.",
+          variant: "destructive",
+        });
+      }
+    } catch {}
+
     // Start a new playback session and invalidate older in-flight sessions.
     const sessionId = playbackSessionRef.current + 1;
     playbackSessionRef.current = sessionId;
@@ -1457,23 +1525,67 @@ export function AppProvider({ children }: { children: ReactNode }) {
           });
         }
       };
-      if (ttsEngineRef.current === "supertonic") {
+      const preferredEngine = ttsEngineRef.current;
+      if (preferredEngine === "supertonic") {
         // Supertonic runs on a single-worker CPU lock; synthesize sequentially to avoid lock contention timeouts
+        let activeEngine = preferredEngine;
         if (processedId.trim()) {
-          idBuffer = await fetchTtsBuffer(processedId, presetId.id, ttsEngineRef.current, handleFallback, "id");
+          const idRes = await fetchTtsBuffer(processedId, presetId.id, activeEngine, handleFallback, "id");
+          idBuffer = idRes.buffer;
+          activeEngine = idRes.engineUsed;
         }
         if (!isSessionActive()) {
           setIsPreparing(false);
           return false;
         }
         if (processedEn.trim()) {
-          enBuffer = await fetchTtsBuffer(processedEn, presetEn.en, ttsEngineRef.current, handleFallback, "en");
+          const enRes = await fetchTtsBuffer(processedEn, presetEn.en, activeEngine, handleFallback, "en");
+          enBuffer = enRes.buffer;
+          if (idBuffer && enRes.engineUsed !== activeEngine && processedId.trim()) {
+            const alignedId = await fetchTtsBuffer(processedId, presetId.id, enRes.engineUsed, handleFallback, "id");
+            idBuffer = alignedId.buffer;
+          }
         }
       } else {
+        let idRes: TtsFetchResult | null = null;
+        let enRes: TtsFetchResult | null = null;
         const fetches: Promise<void>[] = [];
-        if (processedId.trim()) fetches.push(fetchTtsBuffer(processedId, presetId.id, ttsEngineRef.current, handleFallback, "id").then(b => { idBuffer = b; }));
-        if (processedEn.trim()) fetches.push(fetchTtsBuffer(processedEn, presetEn.en, ttsEngineRef.current, handleFallback, "en").then(b => { enBuffer = b; }));
+        if (processedId.trim()) {
+          fetches.push(
+            fetchTtsBuffer(processedId, presetId.id, preferredEngine, handleFallback, "id").then((r) => {
+              idRes = r;
+              idBuffer = r.buffer;
+            })
+          );
+        }
+        if (processedEn.trim()) {
+          fetches.push(
+            fetchTtsBuffer(processedEn, presetEn.en, preferredEngine, handleFallback, "en").then((r) => {
+              enRes = r;
+              enBuffer = r.buffer;
+            })
+          );
+        }
         await Promise.all(fetches);
+
+        // Pastikan satu siaran dwibahasa (ID + EN) selalu memakai 1 mesin suara yang sama
+        // (mis. jika satu sisi terbaca dari cache Edge sementara sisi lain gagal jaringan & jatuh ke Supertonic)
+        if (idRes && enRes && isSessionActive()) {
+          const rId = idRes as TtsFetchResult;
+          const rEn = enRes as TtsFetchResult;
+          if (rId.engineUsed !== rEn.engineUsed) {
+            const unifiedEngine =
+              rId.engineUsed !== preferredEngine ? rId.engineUsed : rEn.engineUsed;
+            if (rId.engineUsed !== unifiedEngine && processedId.trim()) {
+              const alignedId = await fetchTtsBuffer(processedId, presetId.id, unifiedEngine, handleFallback, "id");
+              idBuffer = alignedId.buffer;
+            }
+            if (rEn.engineUsed !== unifiedEngine && processedEn.trim() && isSessionActive()) {
+              const alignedEn = await fetchTtsBuffer(processedEn, presetEn.en, unifiedEngine, handleFallback, "en");
+              enBuffer = alignedEn.buffer;
+            }
+          }
+        }
       }
     } catch (err) {
       if (sessionId !== playbackSessionRef.current) return false;
@@ -1492,6 +1604,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     // Phase 2: play sequentially via AudioBufferSourceNode (also drives spectrum)
+    const activeCtx = getAudioContext();
+    if (activeCtx.state === "suspended") {
+      try {
+        await activeCtx.resume();
+      } catch {}
+    }
+    if (activeCtx.state === "suspended") {
+      toast({
+        title: "Audio Diblokir Browser",
+        description: "Klik di area halaman lalu tekan Putar lagi, atau buka http://127.0.0.1:5050 langsung di Chrome/Edge/SIMANTU desktop.",
+        variant: "destructive",
+      });
+    }
     setAnalyserNode(getAnalyserNode());
     setIsPreparing(false);
     setIsPlaying(true);
@@ -1698,12 +1823,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [toast]);
 
-  // Stop audio when Electron window is hidden to tray
+  // Keep active broadcasts and outro music running when hidden to system tray;
+  // only stop short UI audio previews on hide.
   useEffect(() => {
-    const handleWindowHide = () => stopAudio();
+    const handleWindowHide = () => stopMusicPreview();
     (window as any).electronAPI?.onWindowHide?.(handleWindowHide);
     return () => { (window as any).electronAPI?.offWindowHide?.(handleWindowHide); };
-  }, [stopAudio]);
+  }, [stopMusicPreview]);
 
   // Always-active scheduler (alarm-like)
   const playAudioRef = useRef(playAudio);

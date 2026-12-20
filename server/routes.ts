@@ -16,14 +16,14 @@ export async function registerRoutes(
   function applyDefaultSpelling(text: string, lang: 'id' | 'en'): string {
     return text
       .replace(/\s*&\s*/g, lang === 'en' ? " and " : " dan ")
-      .replace(/\bUGM\b/gi, lang === 'en' ? "U G M" : "Universitas Gadjah Mada")
+      .replace(/\bUGM\b/gi, "U G M")
       .replace(/\bL1\b/gi, lang === 'en' ? "Level One" : "Lantai Satu")
       .replace(/\bL2\b/gi, lang === 'en' ? "Level Two" : "Lantai Dua")
       .replace(/\bL3\b/gi, lang === 'en' ? "Level Three" : "Lantai Tiga")
       .replace(/\bL4\b/gi, lang === 'en' ? "Level Four" : "Lantai Empat")
       .replace(/\bL5\b/gi, lang === 'en' ? "Level Five" : "Lantai Lima")
       .replace(/\bETD\b/gi, "E T D")
-      .replace(/\bWIB\b/gi, lang === 'en' ? "W I B" : "Waktu Indonesia Barat");
+      .replace(/\bWIB\b/gi, lang === 'en' ? "" : "Waktu Indonesia Barat");
   }
 
   async function preCacheAnnouncement(ann: { contentId: string; contentEn?: string; voice?: string }) {
@@ -540,8 +540,10 @@ export async function registerRoutes(
   }
 
   app.get("/api/translate/config", (_req, res) => {
+    const key = getDeeplApiKey();
     res.json({
       engine: getTranslateEngine(),
+      deeplConfigured: Boolean(key),
     });
   });
 
@@ -587,18 +589,34 @@ export async function registerRoutes(
   // Improved with sentence-level translation and NLP-based phrase detection
   // to prevent word-by-word translation issues
 
-  // Protected terms: proper nouns that should NOT be translated by Google Translate.
-  // Add more terms here as needed. Longer phrases should come first to avoid partial matches.
-  const PROTECTED_TERMS = [
-    "Universitas Gadjah Mada Library and Archives",
-    "Universitas Gadjah Mada",
-    "Gadjah Mada",
-    "UGM",
+  // Protected terms: proper nouns and institutional codes that should NOT be mistranslated.
+  // Longer phrases come first to avoid partial matches.
+  const MAX_TRANSLATE_CHARS = 5000;
+  const GOOGLE_TRANSLATE_TIMEOUT_MS = 12000;
+
+  const PROTECTED_TERMS: Array<{ term: string; wordBoundary?: boolean }> = [
+    { term: "Universitas Gadjah Mada Library and Archives" },
+    { term: "Universitas Gadjah Mada" },
+    { term: "Gadjah Mada" },
+    { term: "SIMANTU", wordBoundary: true },
+    { term: "UGM", wordBoundary: true },
+    { term: "ETD", wordBoundary: true },
+    { term: "OPAC", wordBoundary: true },
+    { term: "KTM", wordBoundary: true },
+    { term: "L1", wordBoundary: true },
+    { term: "L2", wordBoundary: true },
+    { term: "L3", wordBoundary: true },
+    { term: "L4", wordBoundary: true },
+    { term: "L5", wordBoundary: true },
   ];
 
-
-
-
+  // Institutional phrases with fixed official English translations
+  const INSTITUTIONAL_TRANSLATIONS: Array<{ pattern: RegExp; replacement: string }> = [
+    {
+      pattern: /\bPerpustakaan\s+(?:dan|&)\s+Arsip\s+(?:Universitas\s+Gadjah\s+Mada|UGM)\b/gi,
+      replacement: "Universitas Gadjah Mada Library and Archives",
+    },
+  ];
 
   // Utility function: Restore placeholders in translated text
   function restorePlaceholders(text: string, replacements: Map<string, string>): string {
@@ -614,6 +632,26 @@ export async function registerRoutes(
     return result;
   }
 
+  function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const err = new Error(timeoutMessage);
+        (err as any).code = "TRANSLATE_TIMEOUT";
+        reject(err);
+      }, ms);
+      promise.then(
+        (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        (err) => {
+          clearTimeout(timer);
+          reject(err);
+        }
+      );
+    });
+  }
+
   app.post(api.translate.post.path, async (req, res) => {
     try {
       const input = api.translate.post.input.parse(req.body);
@@ -621,13 +659,32 @@ export async function registerRoutes(
         return res.json({ translatedText: "" });
       }
 
+      if (input.text.length > MAX_TRANSLATE_CHARS) {
+        return res.status(400).json({
+          message: `Teks terlalu panjang (${input.text.length} karakter; batas maksimal ${MAX_TRANSLATE_CHARS.toLocaleString("id-ID")} karakter). Naskah sumber tetap utuh; silakan persingkat atau terjemahkan secara manual.`,
+          code: "TEXT_TOO_LONG",
+        });
+      }
+
       // Step 1: Normalize newlines and extract/protect important phrases
       let textToProcess = input.text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
       const allReplacements = new Map<string, string>();
 
-      // Protect proper nouns first
-      for (const term of PROTECTED_TERMS) {
-        const regex = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+      // Map official institutional phrases when translating ID -> EN
+      if (input.to === "en") {
+        for (const item of INSTITUTIONAL_TRANSLATIONS) {
+          textToProcess = textToProcess.replace(item.pattern, () => {
+            const placeholder = `__PROPER${allReplacements.size}__`;
+            allReplacements.set(placeholder, item.replacement);
+            return placeholder;
+          });
+        }
+      }
+
+      // Protect proper nouns & institutional codes
+      for (const { term, wordBoundary } of PROTECTED_TERMS) {
+        const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const regex = new RegExp(wordBoundary ? `\\b${escaped}\\b` : escaped, 'gi');
         textToProcess = textToProcess.replace(regex, (match) => {
           const placeholder = `__PROPER${allReplacements.size}__`;
           allReplacements.set(placeholder, match);
@@ -642,8 +699,6 @@ export async function registerRoutes(
         allReplacements.set(placeholder, match);
         return placeholder;
       });
-
-
 
       // Step 2: Translate while preserving paragraph structure (newlines)
       const requestedEngine = (input.engine || getTranslateEngine()).toLowerCase();
@@ -679,16 +734,18 @@ export async function registerRoutes(
             translatedParagraphs.push("");
             continue;
           }
-          try {
-            const result = await gTranslate(p, { from: input.from, to: input.to });
-            let translated = Array.isArray(result)
-              ? result.map((r: any) => r.text).join("")
-              : result.text;
-            translatedParagraphs.push(translated);
-          } catch (err) {
-            console.warn(`[SIMANTU] Translation failed for paragraph. Using fallback.`);
-            translatedParagraphs.push(p);
+          const result = await withTimeout(
+            gTranslate(p, { from: input.from, to: input.to }),
+            GOOGLE_TRANSLATE_TIMEOUT_MS,
+            "Waktu tunggu layanan terjemahan habis."
+          );
+          const translated = Array.isArray(result)
+            ? result.map((r: any) => r.text).join("")
+            : result.text;
+          if (typeof translated !== "string") {
+            throw new Error("Respons layanan terjemahan tidak valid.");
           }
+          translatedParagraphs.push(translated);
         }
         usedEngine = "google";
       }
@@ -698,28 +755,51 @@ export async function registerRoutes(
 
       // Step 5: Restore all protected phrases and proper nouns
       translatedText = restorePlaceholders(translatedText, allReplacements);
-      // Step 6: Convert 24-hour time (e.g. 18:00 WIB) to 12-hour (6:00 PM) for English
+      // Step 6: Convert 24-hour time (e.g. 18:00 WIB, 19.45 WIB, 18:00) to 12-hour (6:00 PM) for English
+      // and strip Indonesian timezone markers (WIB/WITA/WIT) so English TTS sounds natural.
       if (input.to === "en") {
+        const formatTo12h = (hour: number, minStr: string) => {
+          const period = hour >= 12 ? "PM" : "AM";
+          const h12 = hour === 0 ? 12 : hour > 12 ? hour - 12 : hour;
+          return `${h12}:${minStr} ${period}`;
+        };
+
+        // 6a. Normalize DeepL/Google dotted meridiem ("10:00 p.m.", "10:00 p. m.", "8:30 a.m.") -> "10:00 PM" / "8:30 AM"
+        translatedText = translatedText
+          .replace(/\b(\d{1,2}(?::\d{2})?)\s*p\.\s*m\.?/gi, "$1 PM")
+          .replace(/\b(\d{1,2}(?::\d{2})?)\s*a\.\s*m\.?/gi, "$1 AM")
+          .replace(/\bp\.\s*m\./gi, "PM")
+          .replace(/\ba\.\s*m\./gi, "AM");
+
+        // 6b. Time with explicit Indonesian timezone (supports both ":" and ".")
         translatedText = translatedText.replace(
-          /(\d{1,2})[:.](\d{2})(\s*)(WIB|WITA|WIT|West Indonesia Time|Western Indonesian Time)?/gi,
-          (match, hourStr, minStr, _spacing, timezone) => {
-            const hour = parseInt(hourStr, 10);
-            if (hour < 0 || hour > 23) return match;
-
-            const period = hour >= 12 ? "PM" : "AM";
-            const h12 = hour === 0 ? 12 : hour > 12 ? hour - 12 : hour;
-
-            // If the time was found with a timezone, we replace the timezone with AM/PM.
-            // If it's just a raw 24h time, we convert it to 12h + AM/PM.
-            return `${h12}:${minStr} ${period}`;
-          }
+          /\b([01]?\d|2[0-3])[:.]([0-5]\d)\s*(?:WIB|WITA|WIT|West(?:ern)?\s+Indonesia(?:n)?\s+Time|Central\s+Indonesia(?:n)?\s+Time|East(?:ern)?\s+Indonesia(?:n)?\s+Time)\b/gi,
+          (_match, hourStr, minStr) => formatTo12h(parseInt(hourStr, 10), minStr)
         );
 
-        // Clean up any double AM/PM or mixed lowercase p.m./a.m. artifacts
+        // 6c. Time with colon format HH:MM (unambiguous time, avoids decimals like 10.99 or 2.30)
+        translatedText = translatedText.replace(
+          /\b([01]?\d|2[0-3]):([0-5]\d)(?!\s*(?:AM|PM))\b/gi,
+          (_match, hourStr, minStr) => formatTo12h(parseInt(hourStr, 10), minStr)
+        );
+
+        // 6d. Dot-separated time only when preceded by an explicit time word ("at 19.45", "pukul 19.45")
+        translatedText = translatedText.replace(
+          /\b(at|from|to|until|pukul|jam)\s+([01]?\d|2[0-3])\.([0-5]\d)\b(?!\.\d)/gi,
+          (_match, prefix, hourStr, minStr) => `${prefix} ${formatTo12h(parseInt(hourStr, 10), minStr)}`
+        );
+
+        // 6e. Clean up any duplicate AM/PM and strip remaining Indonesian timezone markers (e.g. "10:00 PM WIB.")
         translatedText = translatedText
-          .replace(/(AM|PM)\s*(p\.m\.|a\.m\.|pm|am)/gi, "$1")
-          .replace(/(p\.m\.|a\.m\.|pm|am)\s*(AM|PM)/gi, "$2")
-          .replace(/(AM|PM)\s+(AM|PM)/gi, "$1");
+          .replace(/\b(AM|PM)\s+(?:AM|PM)\b/gi, "$1")
+          .replace(
+            /\b(AM|PM)\s*(?:,?\s*)?(?:WIB|WITA|WIT|West(?:ern)?\s+Indonesia(?:n)?\s+Time|Central\s+Indonesia(?:n)?\s+Time|East(?:ern)?\s+Indonesia(?:n)?\s+Time)\b/gi,
+            "$1"
+          )
+          .replace(
+            /\s*\b(?:WIB|WITA|WIT|West(?:ern)?\s+Indonesia(?:n)?\s+Time|Central\s+Indonesia(?:n)?\s+Time|East(?:ern)?\s+Indonesia(?:n)?\s+Time)\b/gi,
+            ""
+          );
       }
 
 
@@ -732,8 +812,8 @@ export async function registerRoutes(
           return line
             // Fix spacing issues (remove space before punctuation)
             .replace(/\s+([,.!?;:])/g, "$1")
-            // Fix spacing after punctuation (add one space after comma, period, etc.)
-            .replace(/([,.!?;])\s*/g, "$1 ")
+            // Fix spacing after punctuation (add one space after punctuation, except decimals like 10.99 or 1,000)
+            .replace(/([,.!?;])(?!\d)\s*/g, "$1 ")
             // Ensure no spaces around colons when between digits (for times)
             .replace(/(\d)\s*:\s*(\d)/g, "$1:$2")
             // Collapse multiple horizontal spaces only (not newlines)
@@ -751,7 +831,23 @@ export async function registerRoutes(
         });
       }
       console.error("Translate Error:", err);
-      res.status(500).json({ message: "Translation failed. Check internet connection." });
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const isTimeout =
+        (err as any)?.code === "TRANSLATE_TIMEOUT" ||
+        (err as any)?.name === "TimeoutError" ||
+        /timeout|timed out|abort/i.test(rawMsg);
+      const isRateLimit = /429|too many requests|quota|limit/i.test(rawMsg);
+
+      const userMessage = isTimeout
+        ? "Waktu tunggu layanan terjemahan habis. Naskah bahasa Indonesia tetap utuh; silakan coba lagi atau ketik versi bahasa Inggris secara manual."
+        : isRateLimit
+          ? "Permintaan terjemahan sedang dibatasi sementara. Naskah bahasa Indonesia tetap utuh; silakan tunggu sebentar atau ketik versi bahasa Inggris secara manual."
+          : "Tidak dapat terhubung ke layanan terjemahan. Periksa koneksi internet Anda. Naskah bahasa Indonesia tetap utuh dan teks bahasa Inggris dapat diisi secara manual.";
+
+      res.status(isRateLimit ? 429 : isTimeout ? 504 : 503).json({
+        message: userMessage,
+        code: isRateLimit ? "RATE_LIMITED" : isTimeout ? "TIMEOUT" : "OFFLINE_OR_UNREACHABLE",
+      });
     }
   });
 

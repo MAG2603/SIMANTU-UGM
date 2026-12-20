@@ -21,10 +21,10 @@ export function Sidebar() {
         <div className="flex items-center gap-2.5 justify-center xl:justify-start">
           <img src="/logo_aplikasi.png" alt="SIMANTU" className="w-9 h-9 md:w-10 md:h-10 rounded-xl object-contain shadow-lg shadow-black/20 shrink-0" />
           <div className="hidden sm:block md:hidden xl:block leading-none">
-            <h1 className="font-display font-black text-sm xl:text-[15px] tracking-wide text-white">
+            <h1 className="font-display font-black text-base xl:text-base tracking-wide text-white">
               SIMANTU<span className="text-[#F9BB00]">.</span>
             </h1>
-            <p className="text-[8px] font-semibold text-white/50 uppercase tracking-[0.12em] mt-1 hidden xl:block">
+            <p className="text-[10px] font-bold text-white/85 uppercase tracking-[0.08em] mt-1 hidden xl:block">
               Perpustakaan &amp; Arsip UGM
             </p>
           </div>
@@ -42,8 +42,8 @@ export function Sidebar() {
                 className={`
                   flex items-center justify-center xl:justify-start gap-2 xl:gap-3.5 w-auto md:w-full min-w-[42px] sm:min-w-[48px] md:min-w-0 p-2 sm:p-2.5 md:p-3 xl:px-4 xl:py-3 rounded-xl transition-all duration-200 group relative
                   ${isActive 
-                    ? 'bg-white/10 text-white' 
-                    : 'text-white/60 hover:text-white hover:bg-white/5'}
+                    ? 'bg-white/15 text-white font-bold' 
+                    : 'text-white/80 hover:text-white hover:bg-white/10'}
                 `}
               >
                 {isActive && (
@@ -53,7 +53,7 @@ export function Sidebar() {
                   <div className="md:hidden absolute bottom-0 left-1/2 -translate-x-1/2 h-1 w-6 bg-[#F9BB00] rounded-t-full shadow-[0_0_8px_rgba(249,187,0,0.5)]" />
                 )}
                 <Icon className={`w-5 h-5 md:w-6 md:h-6 shrink-0 transition-transform duration-200 ${isActive ? 'scale-110 text-[#F9BB00]' : 'group-hover:scale-110'}`} />
-                <span className="font-medium text-xs xl:text-sm hidden xl:block truncate">{item.label}</span>
+                <span className="font-semibold text-xs xl:text-sm hidden xl:block truncate">{item.label}</span>
               </button>
             </Link>
           );
@@ -66,10 +66,10 @@ export function Sidebar() {
         <button
           onClick={() => setShowAbout(true)}
           title="Tentang Aplikasi"
-          className="flex items-center justify-center xl:justify-start gap-2.5 w-auto md:w-full p-2 xl:px-3 xl:py-2 rounded-lg transition-all duration-200 text-white/50 hover:text-white/80 hover:bg-white/5"
+          className="flex items-center justify-center xl:justify-start gap-2.5 w-auto md:w-full p-2 xl:px-3 xl:py-2 rounded-lg transition-all duration-200 text-white/80 hover:text-white hover:bg-white/10"
         >
           <Info className="w-4 h-4 shrink-0" />
-          <span className="font-medium text-xs hidden xl:block">About</span>
+          <span className="font-semibold text-xs hidden xl:block">Tentang Aplikasi</span>
         </button>
       </div>
     </aside>
@@ -101,8 +101,8 @@ export function Sidebar() {
               </button>
               <img src="/logo_aplikasi.png" alt="SIMANTU" className="w-16 h-16 rounded-2xl shadow-lg mx-auto mb-4 border-2 border-white/20" />
               <h2 className="font-display text-2xl font-black text-white mb-1">SIMANTU</h2>
-              <p className="text-white/70 text-xs font-medium">Sistem Informasi Pengumuman Terpadu</p>
-              <p className="text-white/70 text-[10px] font-bold uppercase tracking-widest mt-1">Perpustakaan dan Arsip UGM</p>
+              <p className="text-white/90 text-xs font-semibold">Sistem Informasi Pengumuman Terpadu</p>
+              <p className="text-[#F9BB00] text-[11px] font-bold uppercase tracking-widest mt-1">Perpustakaan dan Arsip UGM</p>
             </div>
 
             {/* Developer */}
@@ -110,29 +110,29 @@ export function Sidebar() {
               <div className="flex items-center gap-5">
                 <img src="/foto.jpg" alt="Pengembang" className="w-20 h-20 rounded-2xl object-cover shadow-lg border-3 border-gray-100" />
                 <div>
-                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Pengembang</p>
+                  <p className="text-[11px] font-black text-gray-500 uppercase tracking-widest mb-1">Pengembang</p>
                   <h4 className="font-black text-[#004175] text-lg leading-tight">Mohammad Affan Ghoffar</h4>
-                  <p className="text-gray-500 text-sm font-medium mt-0.5">NIM: 230213600320</p>
+                  <p className="text-gray-600 text-sm font-semibold mt-0.5">NIM: 230213600320</p>
                 </div>
               </div>
 
               {/* University */}
-              <div className="flex items-center gap-4 p-4 bg-gray-50 rounded-2xl border border-gray-100">
+              <div className="flex items-center gap-4 p-4 bg-gray-50 rounded-2xl border border-gray-200">
                 <img src="/UM.png" alt="Universitas Negeri Malang" className="h-14 w-auto object-contain" />
                 <div>
-                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-0.5">Universitas</p>
+                  <p className="text-[11px] font-black text-gray-500 uppercase tracking-widest mb-0.5">Universitas</p>
                   <p className="font-bold text-[#004175] text-sm">Universitas Negeri Malang</p>
-                  <p className="text-gray-400 text-xs">Sarjana Terapan Perpustakaan Digital</p>
+                  <p className="text-gray-600 text-xs font-medium">Sarjana Terapan Perpustakaan Digital</p>
                 </div>
               </div>
 
               {/* App Info */}
-              <p className="text-gray-400 text-xs text-center leading-relaxed">
-                Aplikasi desktop untuk manajemen dan penjadwalan pengumuman otomatis menggunakan teknologi Text-to-Speech bilingual Indonesia &amp; English.
+              <p className="text-gray-600 text-xs text-center leading-relaxed">
+                Aplikasi desktop untuk manajemen dan penjadwalan pengumuman otomatis menggunakan teknologi Text-to-Speech dwibahasa Indonesia &amp; Inggris.
               </p>
 
               <div className="text-center">
-                <p className="text-[10px] font-bold text-gray-300 uppercase tracking-widest">
+                <p className="text-[11px] font-bold text-gray-500 uppercase tracking-widest">
                   &copy; {new Date().getFullYear()} SIMANTU &mdash; Perpustakaan dan Arsip UGM
                 </p>
               </div>

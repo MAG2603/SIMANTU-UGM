@@ -65,16 +65,79 @@ export function InputArea() {
   const playbackBusy = isPlaying || isPreparing;
   const controlsLocked = isPreparing;
 
-  // --- Auto-translate debounce logic ---
+  // --- Auto-translate debounce & manual trigger logic ---
   const [isTranslating, setIsTranslating] = useState(false);
+  const [isEnDraft, setIsEnDraft] = useState(false);
   const translateAbortRef = useRef<AbortController | null>(null);
   const lastTranslatedTextRef = useRef<string>("");
   const isUserEditingIdRef = useRef<boolean>(false);
+
+  const runTranslate = async (sourceText: string) => {
+    const trimmed = sourceText.trim();
+    if (!trimmed) return;
+
+    if (translateAbortRef.current) translateAbortRef.current.abort();
+    const controller = new AbortController();
+    translateAbortRef.current = controller;
+
+    setIsTranslating(true);
+    try {
+      const res = await fetch("/api/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: trimmed, from: "id", to: "en", engine: translationEngine }),
+        signal: controller.signal,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          data?.message ||
+            "Gagal menerjemahkan teks. Periksa koneksi internet Anda; naskah bahasa Indonesia tetap utuh."
+        );
+      }
+      if (!controller.signal.aborted) {
+        lastTranslatedTextRef.current = trimmed;
+        setTextEn(data.translatedText || "");
+        setIsEnDraft(Boolean(data.translatedText));
+      }
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        console.warn("[SIMANTU] Auto-translate failed:", err);
+        toast({
+          title: "Terjemahan Otomatis Gagal",
+          description:
+            err?.message ||
+            "Tidak dapat terhubung ke layanan terjemahan. Naskah bahasa Indonesia tetap utuh dan versi bahasa Inggris dapat diketik manual.",
+          variant: "destructive",
+        });
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setIsTranslating(false);
+      }
+    }
+  };
 
   // Sync tracking on initial mount so reopening or navigating back never triggers auto-translate
   useEffect(() => {
     lastTranslatedTextRef.current = textId.trim();
   }, []);
+
+  // Close open modals with Escape key
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (saveConflict) {
+        setSaveConflict(null);
+      } else if (isSaveModalOpen) {
+        setIsSaveModalOpen(false);
+      } else if (scheduleConflict && conflictAction === null) {
+        setScheduleConflict(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [saveConflict, isSaveModalOpen, scheduleConflict, conflictAction]);
 
   useEffect(() => {
     if (!autoTranslateEnabled) return;
@@ -90,37 +153,9 @@ export function InputArea() {
     // Don't re-translate if text hasn't actually changed
     if (trimmed === lastTranslatedTextRef.current) return;
 
-    const timer = setTimeout(async () => {
+    const timer = setTimeout(() => {
       isUserEditingIdRef.current = false;
-
-      // Abort any previous in-flight request
-      if (translateAbortRef.current) translateAbortRef.current.abort();
-      const controller = new AbortController();
-      translateAbortRef.current = controller;
-
-      setIsTranslating(true);
-      try {
-        const res = await fetch("/api/translate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: trimmed, from: "id", to: "en", engine: translationEngine }),
-          signal: controller.signal,
-        });
-        if (!res.ok) throw new Error("Translate failed");
-        const data = await res.json();
-        if (!controller.signal.aborted) {
-          lastTranslatedTextRef.current = trimmed;
-          setTextEn(data.translatedText || "");
-        }
-      } catch (err: any) {
-        if (err.name !== "AbortError") {
-          console.warn("[SIMANTU] Auto-translate failed:", err);
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setIsTranslating(false);
-        }
-      }
+      void runTranslate(trimmed);
     }, 1000); // 1-second debounce
 
     return () => clearTimeout(timer);
@@ -131,6 +166,9 @@ export function InputArea() {
   useEffect(() => {
     lastTranslatedTextRef.current = textId.trim();
     isUserEditingIdRef.current = false;
+    if (!textEn.trim()) {
+      setIsEnDraft(false);
+    }
   }, [textEn]);
 
   // Detect if the current text pair is already saved in the library
@@ -187,6 +225,7 @@ export function InputArea() {
       title: "✅ Naskah Disimpan",
       description: `Naskah "${trimmedTitle}" berhasil disimpan ke pustaka.`,
     });
+    setIsEnDraft(false);
     setIsSaveModalOpen(false);
     setSaveTitle("");
   };
@@ -335,21 +374,21 @@ export function InputArea() {
 
   return (
     <>
-      <div className="bg-white rounded-2xl p-3 sm:p-4 md:p-5 lg:p-6 shadow-sm border border-gray-200 flex-1 flex flex-col min-h-0">
+      <div className="bg-white rounded-2xl p-3 sm:p-4 md:p-5 lg:p-6 shadow-md shadow-[#004175]/10 border-2 border-[#004175]/20 border-t-4 border-t-[#004175] flex-1 flex flex-col min-h-0">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 mb-3 sm:mb-4">
           <div className="flex items-center gap-2 sm:gap-3">
-            <div className="p-1.5 sm:p-2 bg-blue-50 rounded-lg shrink-0">
+            <div className="p-1.5 sm:p-2 bg-blue-50 border border-blue-100 rounded-lg shrink-0">
               <Mic className="w-4 h-4 sm:w-5 sm:h-5 text-[#004175]" />
             </div>
-            <h2 className="font-display font-bold text-lg sm:text-xl text-[#004175]">Broadcast Input</h2>
+            <h2 className="font-display font-bold text-lg sm:text-xl text-[#004175]">Naskah Pengumuman</h2>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap sm:justify-end">
             <button
               onClick={clearText}
               disabled={playbackBusy || (!textId.trim() && !textEn.trim())}
-              className="flex items-center gap-1 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-semibold bg-gray-100 text-gray-500 hover:bg-red-50 hover:text-red-500 disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-200 whitespace-nowrap"
-              title="Hapus teks"
+              className="flex items-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-bold bg-gray-100 border border-gray-200 text-gray-700 hover:bg-red-50 hover:text-red-600 hover:border-red-200 disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-200 whitespace-nowrap"
+              title="Hapus semua teks pengumuman"
             >
               <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span className="hidden sm:inline">Hapus</span>
@@ -357,8 +396,8 @@ export function InputArea() {
             <button
               onClick={resetApp}
               disabled={playbackBusy}
-              className="flex items-center gap-1 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-semibold bg-gray-100 text-gray-500 hover:bg-blue-50 hover:text-[#004175] disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-200 whitespace-nowrap"
-              title="Reset aplikasi ke kondisi awal"
+              className="flex items-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-bold bg-gray-100 border border-gray-200 text-gray-700 hover:bg-blue-50 hover:text-[#004175] hover:border-blue-200 disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-200 whitespace-nowrap"
+              title="Kembalikan editor ke kondisi awal"
             >
               <RotateCcw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span className="hidden sm:inline">Reset</span>
@@ -366,32 +405,32 @@ export function InputArea() {
             <button 
               onClick={() => setBellEnabled(!bellEnabled)}
               disabled={playbackBusy}
-              className={`flex items-center gap-1 sm:gap-2 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-semibold transition-all duration-300
-                ${bellEnabled ? 'bg-[#F9BB00] text-[#004175]' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}
+              className={`flex items-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-bold transition-all duration-300 border
+                ${bellEnabled ? 'bg-[#F9BB00] text-[#004175] border-[#e0a800]' : 'bg-gray-100 text-gray-700 border-gray-200 hover:bg-gray-200'}
                 ${playbackBusy ? 'opacity-40 cursor-not-allowed' : ''}`}
-              title={bellEnabled ? 'Bell aktif' : 'Bell nonaktif'}
+              title={bellEnabled ? 'Bel pembuka & penutup aktif' : 'Bel pembuka & penutup nonaktif'}
             >
               {bellEnabled ? <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <BellOff className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
-              <span className="hidden sm:inline">Bell</span>
+              <span className="hidden sm:inline">Bel</span>
             </button>
             <button
               onClick={() => setAutoTranslateEnabled(!autoTranslateEnabled, { notify: true })}
               disabled={playbackBusy}
-              className={`flex items-center gap-1 sm:gap-2 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-semibold transition-all duration-300
-                ${autoTranslateEnabled ? 'bg-[#F9BB00] text-[#004175]' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'}
+              className={`flex items-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-bold transition-all duration-300 border
+                ${autoTranslateEnabled ? 'bg-[#F9BB00] text-[#004175] border-[#e0a800]' : 'bg-gray-100 text-gray-700 border-gray-200 hover:bg-gray-200'}
                 ${playbackBusy ? 'opacity-40 cursor-not-allowed' : ''}`}
-              title={autoTranslateEnabled ? 'Auto-Translate aktif' : 'Auto-Translate nonaktif'}
+              title={autoTranslateEnabled ? 'Terjemahan otomatis aktif' : 'Terjemahan otomatis nonaktif'}
             >
               <Languages className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              <span className="hidden sm:inline">Translate</span>
+              <span className="hidden sm:inline">Terjemah Otomatis</span>
             </button>
           </div>
         </div>
 
         <div className="flex-1 grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4 min-h-0">
           <div className="relative group flex flex-col min-h-0">
-            <div className="absolute top-3 left-3 bg-[#004175]/10 text-[#004175] px-2 py-0.5 rounded text-[10px] font-bold uppercase z-10">
-              Indonesian
+            <div className="absolute top-2.5 left-3 bg-[#004175]/12 text-[#004175] px-2.5 py-0.5 rounded-md text-[11px] font-extrabold uppercase tracking-wide z-10">
+              Bahasa Indonesia
             </div>
             <textarea
               value={textId}
@@ -401,60 +440,86 @@ export function InputArea() {
               }}
               disabled={controlsLocked}
               placeholder="Masukkan teks pengumuman bahasa Indonesia..."
-              className="w-full flex-1 p-3 sm:p-4 pt-8 sm:pt-10 bg-gray-50 border border-gray-200 rounded-xl resize-none text-gray-800 text-sm sm:text-base 
-                         focus:outline-none focus:ring-4 focus:ring-[#004175]/10 focus:border-[#004175]/30 
+              className="w-full flex-1 px-3.5 sm:px-4 pb-3.5 sm:pb-4 pt-11 sm:pt-12 bg-[#f5f8fc] border-2 border-[#004175]/25 rounded-xl resize-none text-gray-900 placeholder:text-gray-500 text-sm sm:text-base 
+                         focus:outline-none focus:bg-white focus:ring-4 focus:ring-[#004175]/15 focus:border-[#004175] 
                          transition-all duration-300 min-h-[100px] sm:min-h-[120px] disabled:opacity-60 disabled:cursor-not-allowed"
             />
           </div>
           <div className="relative group flex flex-col min-h-0">
-            <div className="absolute top-3 left-3 bg-[#004175]/10 text-[#004175] px-2 py-0.5 rounded text-[10px] font-bold uppercase z-10 flex items-center gap-1.5">
-              English
-              {isTranslating && (
-                <span className="text-emerald-600 font-semibold normal-case animate-pulse">
-                  Translating ({translationEngine === "deepl" ? "DeepL" : "Google"})...
+            <div className="absolute top-2.5 left-3 right-3 z-10 flex items-center justify-between gap-2 pointer-events-none">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="bg-[#004175]/12 text-[#004175] px-2.5 py-0.5 rounded-md text-[11px] font-extrabold uppercase tracking-wide">
+                  Bahasa Inggris
                 </span>
+                {isTranslating && (
+                  <span className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-2 py-0.5 rounded text-[11px] font-bold animate-pulse">
+                    Menerjemahkan ({translationEngine === "deepl" ? "DeepL" : "Google"})...
+                  </span>
+                )}
+                {!isTranslating && isEnDraft && textEn.trim() && (
+                  <span
+                    className="bg-amber-50 border border-amber-300 text-amber-900 px-2 py-0.5 rounded text-[11px] font-bold"
+                    title="Hasil terjemahan otomatis berstatus draf awal. Periksa dan sunting sebelum disiarkan."
+                  >
+                    Draf Terjemahan — Periksa sebelum siar
+                  </span>
+                )}
+              </div>
+              {textId.trim() && (
+                <button
+                  type="button"
+                  onClick={() => void runTranslate(textId)}
+                  disabled={controlsLocked || isTranslating}
+                  title="Terjemahkan ulang teks Indonesia ke bahasa Inggris sekarang"
+                  className="pointer-events-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-gray-300 text-[11px] font-bold text-[#004175] hover:bg-blue-50 hover:border-[#004175] disabled:opacity-45 disabled:cursor-not-allowed shadow-xs transition-colors"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isTranslating ? "animate-spin" : ""}`} />
+                  <span>Terjemahkan</span>
+                </button>
               )}
             </div>
             <textarea
               value={textEn}
               onChange={(e) => {
                 isUserEditingIdRef.current = false;
+                setIsEnDraft(false);
                 setTextEn(e.target.value);
               }}
               disabled={controlsLocked}
-              placeholder="Enter English announcement text here..."
-              className="w-full flex-1 p-3 sm:p-4 pt-8 sm:pt-10 bg-gray-50 border border-gray-200 rounded-xl resize-none text-gray-800 text-sm sm:text-base 
-                         focus:outline-none focus:ring-4 focus:ring-[#004175]/10 focus:border-[#004175]/30 
+              placeholder="Masukkan atau sunting teks pengumuman bahasa Inggris..."
+              className="w-full flex-1 px-3.5 sm:px-4 pb-3.5 sm:pb-4 pt-11 sm:pt-12 bg-[#f5f8fc] border-2 border-[#004175]/25 rounded-xl resize-none text-gray-900 placeholder:text-gray-500 text-sm sm:text-base 
+                         focus:outline-none focus:bg-white focus:ring-4 focus:ring-[#004175]/15 focus:border-[#004175] 
                          transition-all duration-300 min-h-[100px] sm:min-h-[120px] disabled:opacity-60 disabled:cursor-not-allowed"
             />
           </div>
         </div>
-        {/* Hint spanning both columns */}
-        <div className="mt-1 sm:mt-1.5 px-1 flex items-start gap-1 sm:gap-1.5 text-[10px] sm:text-[11px] text-gray-400">
-          <Info className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0 mt-0.5" />
-          <span className="break-words">
-            Singkatan <span className="font-semibold tracking-wide">KAPITAL</span> (UGM, WIB, ETD) dieja otomatis. Untuk kata Inggris di kolom ID, gunakan <code className="bg-gray-100 px-1 rounded">[en: kata]</code>.
-            Untuk sisipan Indonesia di kolom EN, gunakan <code className="bg-gray-100 px-1 rounded">[id: kata]</code>.
-          </span>
+        {/* Hint & Privacy Strip */}
+        <div className="mt-2.5 space-y-1.5 shrink-0">
+          <div className="px-1 flex items-center gap-1.5 text-[11px] sm:text-xs text-slate-600">
+            <Info className="w-3.5 h-3.5 text-[#004175] shrink-0" />
+            <span className="break-words leading-snug">
+              Singkatan <span className="font-bold text-[#004175]">KAPITAL</span> dieja otomatis · Sisipan bahasa: <code className="bg-slate-100 border border-slate-200 text-[#004175] font-semibold px-1 py-0.5 rounded">[en: kata]</code> / <code className="bg-slate-100 border border-slate-200 text-[#004175] font-semibold px-1 py-0.5 rounded">[id: kata]</code>
+            </span>
+          </div>
+
+          <TranslatePrivacyNotice
+            autoTranslateEnabled={autoTranslateEnabled}
+            autoOpenOnFirstUse
+          />
         </div>
 
-        <TranslatePrivacyNotice
-          autoTranslateEnabled={autoTranslateEnabled}
-          className="mt-2 shrink-0"
-        />
-
-        <div className="mt-3 sm:mt-4 flex flex-col gap-3 border-t border-gray-100 pt-3 sm:pt-4 md:flex-row md:items-center md:justify-between shrink-0">
-          <div className="flex flex-row flex-wrap w-full gap-2 sm:gap-3 md:w-auto md:flex md:flex-wrap md:items-center">
-            <div className="flex items-center gap-1.5 sm:gap-2">
-              <span className="text-[9px] sm:text-[10px] font-bold text-gray-400 uppercase tracking-wider">ID:</span>
-              <div className="grid grid-cols-2 gap-0.5 rounded-lg bg-gray-100 p-0.5">
+        <div className="mt-3 sm:mt-4 flex flex-col gap-3 border-t border-gray-200 pt-3 sm:pt-4 md:flex-row md:items-center md:justify-between shrink-0">
+          <div className="flex flex-row flex-wrap w-full gap-3 md:w-auto md:flex md:flex-wrap md:items-center">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-extrabold text-gray-600 uppercase tracking-wide">Suara ID:</span>
+              <div className="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 border border-gray-200 p-1">
                 {["Pria", "Wanita"].map((v) => (
                   <label
                     key={v}
-                    className={`px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-md text-xs font-bold transition-all duration-300 cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all duration-300 cursor-pointer text-center ${
                       voice === v
                         ? 'bg-[#004175] text-white shadow-sm'
-                        : 'text-gray-500 hover:text-gray-700 hover:bg-gray-200/60'
+                        : 'text-gray-600 hover:text-[#004175] hover:bg-white/70'
                     } ${isPlaying || isPreparing ? 'opacity-40 cursor-not-allowed pointer-events-none' : ''}`}
                   >
                     <input
@@ -471,16 +536,16 @@ export function InputArea() {
                 ))}
               </div>
             </div>
-            <div className="flex items-center gap-1.5 sm:gap-2">
-              <span className="text-[9px] sm:text-[10px] font-bold text-gray-400 uppercase tracking-wider">EN:</span>
-              <div className="grid grid-cols-2 gap-0.5 rounded-lg bg-gray-100 p-0.5">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-extrabold text-gray-600 uppercase tracking-wide">Suara EN:</span>
+              <div className="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 border border-gray-200 p-1">
                 {["Pria", "Wanita"].map((v) => (
                   <label
                     key={v}
-                    className={`px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-md text-xs font-bold transition-all duration-300 cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all duration-300 cursor-pointer text-center ${
                       voiceEn === v
                         ? 'bg-[#004175] text-white shadow-sm'
-                        : 'text-gray-500 hover:text-gray-700 hover:bg-gray-200/60'
+                        : 'text-gray-600 hover:text-[#004175] hover:bg-white/70'
                     } ${isPlaying || isPreparing ? 'opacity-40 cursor-not-allowed pointer-events-none' : ''}`}
                   >
                     <input
@@ -499,11 +564,11 @@ export function InputArea() {
             </div>
           </div>
 
-          <div className="flex flex-row gap-2 sm:gap-2.5 w-full min-w-0 md:ml-auto md:w-auto md:min-w-[260px] lg:min-w-[300px]">
+          <div className="flex flex-row gap-2 sm:gap-2.5 w-full min-w-0 md:ml-auto md:w-auto md:min-w-[290px] lg:min-w-[330px]">
             {/* Save to Library Button */}
             <div className="flex-1">
               {alreadySaved ? (
-                <div className="flex w-full min-w-0 items-center justify-center gap-1.5 sm:gap-2 rounded-xl border border-green-200 bg-green-50 px-3 sm:px-4 py-2 sm:py-3 text-xs sm:text-sm font-semibold text-green-700 text-center">
+                <div className="flex w-full min-w-0 items-center justify-center gap-1.5 sm:gap-2 rounded-xl border border-green-300 bg-green-50 px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-green-800 text-center">
                   <CheckCircle2 className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
                   <span className="whitespace-nowrap">Tersimpan</span>
                 </div>
@@ -511,11 +576,11 @@ export function InputArea() {
                 <button
                   onClick={() => setIsSaveModalOpen(true)}
                   disabled={controlsLocked || (!textId.trim() && !textEn.trim())}
-                  className="flex w-full min-w-0 items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-[#F9BB00]/10 px-3 sm:px-4 py-2 sm:py-3 text-xs sm:text-sm font-semibold text-[#bd8e00] text-center transition-colors hover:bg-[#F9BB00]/20 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap overflow-hidden"
+                  className="flex w-full min-w-0 items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-[#F9BB00]/20 border border-[#F9BB00]/60 px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-[#7c5c00] text-center transition-colors hover:bg-[#F9BB00]/35 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap overflow-hidden"
                 >
                   <Bookmark className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-                  <span className="hidden sm:inline">Save to Library</span>
-                  <span className="sm:hidden">Save</span>
+                  <span className="hidden sm:inline">Simpan Template</span>
+                  <span className="sm:hidden">Simpan</span>
                 </button>
               )}
             </div>
@@ -525,20 +590,20 @@ export function InputArea() {
               {playbackBusy ? (
                 <button
                   onClick={stopAudio}
-                  className="flex w-full min-w-0 items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-gradient-to-r from-red-600 to-red-700 px-3 sm:px-4 py-2 sm:py-3 text-xs sm:text-sm font-semibold text-white text-center shadow-lg shadow-red-600/30 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-xl active:translate-y-0"
+                  className="flex w-full min-w-0 items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-gradient-to-r from-red-600 to-red-700 px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-white text-center shadow-lg shadow-red-600/30 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-xl active:translate-y-0"
                 >
                   <Square className="w-4 h-4 sm:w-5 sm:h-5 fill-current shrink-0" />
-                  Stop
+                  Hentikan
                 </button>
               ) : (
                 <button
                   onClick={() => void handlePlayRequest()}
                   disabled={controlsLocked || (!textId.trim() && !textEn.trim())}
-                  className="flex w-full min-w-0 items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-gradient-to-r from-[#004175] to-[#002a4d] px-3 sm:px-4 py-2 sm:py-3 text-xs sm:text-sm font-semibold text-white text-center shadow-lg shadow-[#004175]/30 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-xl active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-50 disabled:transform-none"
+                  className="flex w-full min-w-0 items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-gradient-to-r from-[#004175] to-[#002a4d] px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-white text-center shadow-lg shadow-[#004175]/30 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-xl active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-50 disabled:transform-none"
                 >
                   <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current shrink-0" />
-                  <span className="hidden sm:inline whitespace-nowrap">Play Now</span>
-                  <span className="sm:hidden">Play</span>
+                  <span className="hidden sm:inline whitespace-nowrap">Putar Sekarang</span>
+                  <span className="sm:hidden">Putar</span>
                 </button>
               )}
             </div>

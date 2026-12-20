@@ -1,9 +1,151 @@
 import { Star, PlayCircle, Search, Clock, FileText, CalendarClock, Megaphone, ListOrdered, X, Trash2 } from "lucide-react";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useAnnouncements } from "@/hooks/use-announcements";
 import { useSchedules } from "@/hooks/use-schedules";
 import { useAppContext } from "@/context/AppContext";
+
+/**
+ * Senior-friendly template title:
+ * - Displays up to 2 crisp static lines when idle (readable at a glance without motion)
+ * - If the title still overflows 2 lines, hovering the card smoothly scrolls the full title
+ *   at a gentle speed (~38px/s) while keeping the full native tooltip available.
+ */
+function TemplateCardTitle({ title, hovered }: { title: string; hovered: boolean }) {
+  const clampRef = useRef<HTMLHeadingElement | null>(null);
+  const measureRef = useRef<HTMLSpanElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [isOverflowing, setIsOverflowing] = useState(false);
+  const [marqueeShift, setMarqueeShift] = useState(0);
+  const [marqueeDuration, setMarqueeDuration] = useState(6);
+
+  useEffect(() => {
+    const checkOverflow = () => {
+      const clampEl = clampRef.current;
+      const measureEl = measureRef.current;
+      const boxEl = containerRef.current;
+      if (!clampEl || !measureEl || !boxEl) return;
+
+      const clampedOverflow = clampEl.scrollHeight > clampEl.clientHeight + 1;
+      const singleLineOverflow = measureEl.scrollWidth - boxEl.clientWidth;
+
+      if (clampedOverflow && singleLineOverflow > 8) {
+        setIsOverflowing(true);
+        const shift = singleLineOverflow + 16;
+        setMarqueeShift(shift);
+        // Gentle pace (~38 px/sec) so senior staff can read comfortably
+        setMarqueeDuration(Math.max(4.5, Math.min(18, shift / 38 + 2)));
+      } else {
+        setIsOverflowing(false);
+        setMarqueeShift(0);
+      }
+    };
+
+    checkOverflow();
+    window.addEventListener("resize", checkOverflow);
+    return () => window.removeEventListener("resize", checkOverflow);
+  }, [title]);
+
+  const showMarquee = hovered && isOverflowing && marqueeShift > 0;
+
+  return (
+    <div ref={containerRef} className="relative min-w-0 flex-1 overflow-hidden">
+      {/* Hidden single-line measurer */}
+      <span
+        ref={measureRef}
+        aria-hidden="true"
+        className="pointer-events-none invisible absolute left-0 top-0 whitespace-nowrap font-bold text-[13px] leading-snug"
+      >
+        {title}
+      </span>
+
+      {showMarquee ? (
+        <div className="overflow-hidden min-h-[36px] flex items-center">
+          <span
+            className="inline-block whitespace-nowrap font-bold text-[13px] leading-snug text-[#004175] simantu-marquee-run"
+            style={
+              {
+                "--marquee-shift": `-${marqueeShift}px`,
+                "--marquee-duration": `${marqueeDuration}s`,
+              } as React.CSSProperties
+            }
+          >
+            {title}
+          </span>
+        </div>
+      ) : (
+        <h4
+          ref={clampRef}
+          className={`font-bold text-[#004175] text-[13px] leading-snug line-clamp-2 break-words ${isOverflowing ? "min-h-[36px]" : ""}`}
+        >
+          {title}
+        </h4>
+      )}
+    </div>
+  );
+}
+
+function TemplateQuickCard({
+  ann,
+  disabled,
+  onLoad,
+}: {
+  ann: any;
+  disabled: boolean;
+  onLoad: () => void;
+}) {
+  const [hovered, setHovered] = useState(false);
+
+  return (
+    <motion.button
+      whileHover={{ x: 2 }}
+      transition={{ duration: 0.15 }}
+      disabled={disabled}
+      title={ann.title}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setHovered(true)}
+      onBlur={() => setHovered(false)}
+      className={`flex flex-col gap-1.5 p-3 rounded-xl text-left w-full transition-all duration-150 group border-2 border-l-[5px] shadow-sm
+        ${ann.isFavorite
+          ? 'bg-amber-50/90 border-[#F9BB00]/80 border-l-[#F9BB00] hover:bg-amber-50 hover:border-[#004175] hover:border-l-[#F9BB00] hover:shadow-md'
+          : 'bg-white border-[#004175]/22 border-l-[#004175] hover:bg-blue-50/40 hover:border-[#004175] hover:border-l-[#004175] hover:shadow-md'}
+        ${disabled ? 'opacity-45 cursor-not-allowed pointer-events-none' : ''}`}
+      onClick={onLoad}
+    >
+      <div className="flex items-start gap-2 w-full min-w-0">
+        <TemplateCardTitle title={ann.title} hovered={hovered} />
+        {ann.isFavorite && (
+          <Star className="w-3.5 h-3.5 fill-[#F9BB00] text-[#F9BB00] shrink-0 mt-0.5" />
+        )}
+      </div>
+
+      <div className="space-y-0.5 w-full min-w-0">
+        <p className="text-gray-600 text-[11px] leading-snug truncate">
+          <span className="font-bold text-gray-800">ID:</span> {ann.contentId || "-"}
+        </p>
+        <p className="text-gray-600 text-[11px] leading-snug truncate">
+          <span className="font-bold text-gray-800">EN:</span> {ann.contentEn || "-"}
+        </p>
+      </div>
+
+      <div className="flex items-center justify-between gap-2 pt-1 mt-0.5 border-t border-gray-200/70 w-full">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-[10px] font-bold text-[#004175] uppercase tracking-wider bg-blue-50 border border-blue-200/80 px-2 py-0.5 rounded-md">
+            {(ann.voice || "Pria").split("/")[0]}
+          </span>
+          <span className="text-[10px] font-bold text-gray-700 uppercase tracking-wider bg-gray-100 border border-gray-200/90 px-2 py-0.5 rounded-md">
+            {ann.contentId ? "ID" : ""}{ann.contentId && ann.contentEn ? " + " : ""}{ann.contentEn ? "EN" : ""}
+          </span>
+        </div>
+        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#004175]/75 group-hover:text-[#004175] transition-colors shrink-0">
+          <PlayCircle className="w-4 h-4" />
+          <span>Muat</span>
+        </span>
+      </div>
+    </motion.button>
+  );
+}
 
 function RealtimeClock() {
   const [now, setNow] = useState(new Date());
@@ -24,18 +166,18 @@ function RealtimeClock() {
       <div className="absolute top-0 right-0 w-24 h-24 bg-[#F9BB00]/10 rounded-full -mr-8 -mt-8 blur-2xl" />
       <div className="absolute bottom-0 left-0 w-16 h-16 bg-[#F9BB00]/5 rounded-full -ml-6 -mb-6 blur-xl" />
       <div className="relative flex flex-col items-center text-center">
-        <div className="flex items-center gap-1.5 mb-3">
-          <Clock className="w-3 h-3 text-[#F9BB00]" />
-          <span className="text-[9px] font-bold text-white/30 uppercase tracking-[0.2em]">Live Clock</span>
-          <div className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse ml-1" />
+        <div className="flex items-center gap-1.5 mb-2.5">
+          <Clock className="w-3.5 h-3.5 text-[#F9BB00]" />
+          <span className="text-[10px] font-bold text-white/85 uppercase tracking-[0.16em]">Jam Saat Ini</span>
+          <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse ml-1" />
         </div>
         <div className="flex items-baseline font-display justify-center">
           <span className="text-5xl font-black text-white tabular-nums tracking-tight">{hours}</span>
           <span className="text-5xl font-black text-[#F9BB00] animate-pulse mx-0.5">:</span>
           <span className="text-5xl font-black text-white tabular-nums tracking-tight">{minutes}</span>
-          <span className="text-2xl font-bold text-white/25 tabular-nums ml-2">{seconds}</span>
+          <span className="text-2xl font-bold text-white/70 tabular-nums ml-2">{seconds}</span>
         </div>
-        <div className="mt-2.5 text-[11px] text-white/40 font-medium">
+        <div className="mt-2.5 text-xs text-white/90 font-semibold">
           {dayName}, {dateStr}
         </div>
       </div>
@@ -71,9 +213,9 @@ export function CompactClock({ className = "" }: { className?: string }) {
       <Clock className="w-3.5 h-3.5 text-[#F9BB00] shrink-0" />
       <span className="font-display font-black text-sm tabular-nums leading-none">
         {hh}<span className="text-[#F9BB00] animate-pulse">:</span>{mm}
-        <span className="text-[10px] text-white/40 ml-1">{ss}</span>
+        <span className="text-[11px] text-white/75 ml-1">{ss}</span>
       </span>
-      <span className="hidden md:inline text-[10px] font-semibold text-white/50 leading-none border-l border-white/15 pl-2">
+      <span className="hidden md:inline text-[11px] font-semibold text-white/85 leading-none border-l border-white/25 pl-2">
         {dateStr}
       </span>
     </div>
@@ -128,20 +270,20 @@ export function RightPanel({ drawerOpen = false, onDrawerOpenChange }: RightPane
       {/* Stats Row */}
       <div className="px-4 pb-3 shrink-0">
         <div className="grid grid-cols-3 gap-2">
-          <div className="flex flex-col items-center p-2.5 bg-white rounded-xl border border-gray-100">
+          <div className="flex flex-col items-center p-2.5 bg-white rounded-xl border-2 border-[#004175]/20 shadow-sm">
             <FileText className="w-4 h-4 text-[#004175] mb-1" />
-            <p className="text-sm font-black text-[#004175] leading-none">{announcements.length}</p>
-            <p className="text-[8px] text-gray-400 font-semibold mt-1 uppercase">Template</p>
+            <p className="text-base font-black text-[#004175] leading-none">{announcements.length}</p>
+            <p className="text-[9px] text-gray-700 font-extrabold mt-1 uppercase tracking-wide">Template</p>
           </div>
-          <div className="flex flex-col items-center p-2.5 bg-white rounded-xl border border-gray-100">
-            <Star className="w-4 h-4 text-[#F9BB00] mb-1" />
-            <p className="text-sm font-black text-[#F9BB00] leading-none">{favorites.length}</p>
-            <p className="text-[8px] text-gray-400 font-semibold mt-1 uppercase">Favorit</p>
+          <div className="flex flex-col items-center p-2.5 bg-white rounded-xl border-2 border-[#F9BB00]/70 shadow-sm">
+            <Star className="w-4 h-4 text-[#F9BB00] fill-[#F9BB00]/40 mb-1" />
+            <p className="text-base font-black text-[#b88600] leading-none">{favorites.length}</p>
+            <p className="text-[9px] text-gray-700 font-extrabold mt-1 uppercase tracking-wide">Favorit</p>
           </div>
-          <div className="flex flex-col items-center p-2.5 bg-white rounded-xl border border-gray-100">
+          <div className="flex flex-col items-center p-2.5 bg-white rounded-xl border-2 border-emerald-500/35 shadow-sm">
             <CalendarClock className="w-4 h-4 text-green-600 mb-1" />
-            <p className="text-sm font-black text-green-600 leading-none">{waitingSchedules.length}</p>
-            <p className="text-[8px] text-gray-400 font-semibold mt-1 uppercase">Jadwal</p>
+            <p className="text-base font-black text-green-700 leading-none">{waitingSchedules.length}</p>
+            <p className="text-[9px] text-gray-700 font-extrabold mt-1 uppercase tracking-wide">Jadwal</p>
           </div>
         </div>
       </div>
@@ -186,108 +328,87 @@ export function RightPanel({ drawerOpen = false, onDrawerOpenChange }: RightPane
       )}
 
       {/* Templates Header + Filter + Search */}
-      <div className="px-4 pb-2 shrink-0">
+      <div className="px-4 pb-2.5 shrink-0">
         <div className="flex items-center justify-between mb-2">
           <div className="flex items-center gap-1.5">
-            <Megaphone className="w-3.5 h-3.5 text-[#004175]" />
-            <h2 className="text-[10px] font-black text-[#004175] uppercase tracking-[0.1em]">Templates</h2>
+            <Megaphone className="w-4 h-4 text-[#004175]" />
+            <h2 className="text-xs font-black text-[#004175] uppercase tracking-[0.08em]">Template</h2>
           </div>
-          <span className="text-[9px] font-bold text-gray-400 bg-gray-200/60 px-1.5 py-0.5 rounded">
+          <span className="text-[11px] font-bold text-[#004175] bg-blue-50 border border-blue-200/80 px-2 py-0.5 rounded-md">
             {filtered.length}
           </span>
         </div>
         {/* Filter Tabs */}
-        <div className="flex gap-1 mb-2 bg-gray-100 rounded-lg p-0.5">
+        <div className="flex gap-1 mb-2.5 bg-white/80 rounded-xl p-1 border-2 border-[#004175]/20 shadow-xs">
           <button
             onClick={() => setFilter("all")}
             disabled={isPreparing}
-            className={`flex-1 flex items-center justify-center gap-1 py-1 rounded-md text-[10px] font-bold transition-all
-              ${filter === "all" ? "bg-white text-[#004175] shadow-sm" : "text-gray-400 hover:text-gray-600"}
+            className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-bold transition-all
+              ${filter === "all" ? "bg-[#004175] text-white shadow-xs" : "text-gray-600 hover:text-[#004175] hover:bg-white/60"}
               ${isPreparing ? 'opacity-40 cursor-not-allowed' : ''}`}
           >
-            <FileText className="w-3 h-3" />
+            <FileText className="w-3.5 h-3.5" />
             Semua
           </button>
           <button
             onClick={() => setFilter("favorites")}
             disabled={isPreparing}
-            className={`flex-1 flex items-center justify-center gap-1 py-1 rounded-md text-[10px] font-bold transition-all
-              ${filter === "favorites" ? "bg-white text-[#F9BB00] shadow-sm" : "text-gray-400 hover:text-gray-600"}
+            className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-bold transition-all
+              ${filter === "favorites" ? "bg-[#004175] text-[#F9BB00] shadow-xs" : "text-gray-600 hover:text-[#004175] hover:bg-white/60"}
               ${isPreparing ? 'opacity-40 cursor-not-allowed' : ''}`}
           >
-            <Star className="w-3 h-3" />
+            <Star className={`w-3.5 h-3.5 ${filter === "favorites" ? "fill-[#F9BB00]" : "text-amber-500"}`} />
             Favorit
           </button>
         </div>
         <div className="relative">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-300" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#004175]/70 pointer-events-none" />
           <input
             type="text"
             value={search}
             onChange={e => setSearch(e.target.value)}
             disabled={isPreparing}
-            placeholder="Cari template..."
-            aria-label="Search templates"
-            className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-white border border-gray-200 text-[11px] text-gray-600 placeholder:text-gray-300 focus:outline-none focus:ring-2 focus:ring-[#004175]/10 focus:border-[#004175]/30 transition-all"
+            placeholder="Cari judul / isi template..."
+            aria-label="Cari template"
+            className="w-full pl-9 pr-8 py-2 rounded-xl bg-white border-2 border-[#004175]/35 text-[13px] font-medium text-gray-900 placeholder:text-gray-500 shadow-sm focus:outline-none focus:ring-4 focus:ring-[#004175]/15 focus:border-[#004175] transition-all"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              aria-label="Hapus pencarian"
+              title="Hapus pencarian"
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md text-gray-500 hover:text-[#004175] hover:bg-gray-100 transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
       {/* Template List */}
       <div className="flex-1 min-h-0 overflow-y-auto styled-scrollbar px-4 pb-4">
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-2">
           {isLoading ? (
             <div className="flex flex-col items-center py-8 gap-2">
               <div className="w-5 h-5 border-2 border-gray-200 border-t-[#004175] rounded-full animate-spin" />
-              <p className="text-[10px] text-gray-400">Memuat...</p>
+              <p className="text-xs text-gray-500 font-medium">Memuat...</p>
             </div>
           ) : filtered.length === 0 ? (
-            <div className="text-center py-8">
-              <FileText className="w-7 h-7 text-gray-200 mx-auto mb-2" />
-              <p className="text-[10px] text-gray-400">
-                {search ? "Tidak ditemukan" : "Belum ada template"}
+            <div className="text-center py-8 bg-white rounded-xl border border-dashed border-gray-300 px-3">
+              <FileText className="w-7 h-7 text-gray-300 mx-auto mb-2" />
+              <p className="text-xs font-semibold text-gray-600">
+                {search ? "Template tidak ditemukan" : filter === "favorites" ? "Belum ada template favorit" : "Belum ada template"}
               </p>
             </div>
           ) : (
             filtered.map((ann) => (
-              <motion.button
+              <TemplateQuickCard
                 key={ann.id}
-                whileHover={{ x: 2 }}
-                transition={{ duration: 0.15 }}
+                ann={ann}
                 disabled={isPreparing}
-                className={`flex items-start gap-2.5 p-2.5 rounded-xl text-left w-full transition-all duration-150 group border
-                  ${ann.isFavorite
-                    ? 'bg-[#F9BB00]/5 border-[#F9BB00]/15 hover:bg-[#F9BB00]/10 hover:border-[#F9BB00]/30'
-                    : 'bg-white border-gray-100 hover:border-[#004175]/20 hover:shadow-sm'}
-                  ${isPreparing ? 'opacity-45 cursor-not-allowed pointer-events-none' : ''}`}
-                onClick={() => handleLoad(ann)}
-              >
-                <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5
-                  ${ann.isFavorite ? 'bg-[#F9BB00]/15' : 'bg-[#004175]/8'}`}>
-                  <Megaphone className={`w-3.5 h-3.5 ${ann.isFavorite ? 'text-[#F9BB00]' : 'text-[#004175]/60'}`} />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <h4 className="font-bold text-gray-700 text-[11px] truncate flex-1">{ann.title}</h4>
-                    {ann.isFavorite && <Star className="w-2.5 h-2.5 fill-[#F9BB00] text-[#F9BB00] shrink-0" />}
-                  </div>
-                  <p className="text-gray-400 text-[9px] truncate mt-0.5">
-                    <span className="font-semibold text-gray-500">ID:</span> {ann.contentId || "-"}
-                  </p>
-                  <p className="text-gray-400 text-[9px] truncate mt-0.5">
-                    <span className="font-semibold text-gray-500">EN:</span> {ann.contentEn || "-"}
-                  </p>
-                  <div className="flex items-center gap-2 mt-1.5">
-                    <span className="text-[8px] font-bold text-gray-300 uppercase tracking-wider bg-gray-100 px-1.5 py-0.5 rounded">
-                      {(ann.voice || "Pria").split("/")[0]}
-                    </span>
-                    <span className="text-[8px] font-bold text-gray-300 uppercase tracking-wider bg-gray-100 px-1.5 py-0.5 rounded">
-                      {ann.contentId ? "ID" : ""}{ann.contentId && ann.contentEn ? " + " : ""}{ann.contentEn ? "EN" : ""}
-                    </span>
-                  </div>
-                </div>
-                <PlayCircle className="w-4 h-4 text-gray-200 group-hover:text-[#004175] transition-colors shrink-0 mt-1" />
-              </motion.button>
+                onLoad={() => handleLoad(ann)}
+              />
             ))
           )}
         </div>
@@ -298,7 +419,7 @@ export function RightPanel({ drawerOpen = false, onDrawerOpenChange }: RightPane
   return (
     <>
       {/* Layar lebar (>= xl): panel permanen di kanan */}
-      <aside className="hidden xl:flex w-[270px] 2xl:w-[300px] h-full bg-gray-50/80 border-l border-gray-200/60 flex-col shrink-0 z-10 overflow-hidden">
+      <aside className="hidden xl:flex w-[300px] 2xl:w-[340px] h-full bg-[#dfe8f2] border-l-2 border-[#004175]/20 flex-col shrink-0 z-10 overflow-hidden">
         {renderPanelBody(true)}
       </aside>
 
@@ -318,7 +439,7 @@ export function RightPanel({ drawerOpen = false, onDrawerOpenChange }: RightPane
               animate={{ x: 0 }}
               exit={{ x: "100%" }}
               transition={{ type: "tween", duration: 0.22 }}
-              className="relative w-full sm:w-[300px] h-full bg-gray-50 border-l border-gray-200/60 flex flex-col overflow-hidden shadow-2xl"
+              className="relative w-full sm:w-[340px] h-full bg-[#dfe8f2] border-l-2 border-[#004175]/20 flex flex-col overflow-hidden shadow-2xl"
               role="dialog"
               aria-label="Template Pengumuman"
             >

@@ -4,7 +4,8 @@ import { useSchedules, useCreateSchedule, useUpdateSchedule, useDeleteSchedule }
 import { useAnnouncements, useCreateAnnouncement, useUpdateAnnouncement, useDeleteAnnouncement } from "@/hooks/use-announcements";
 import { useAppContext } from "@/context/AppContext";
 import { useState, useRef, useEffect, useMemo } from "react";
-import { Clock, Plus, Pencil, Trash2, Star, X, Save, ListTodo, CheckCircle2, ChevronUp, ChevronDown, AlarmClock, Repeat, Speaker, SlidersHorizontal, Languages, Bell, Upload, ToggleLeft, ToggleRight, RefreshCw, Download, FileInput, FileCheck2, Mic, AlertTriangle, Copy, XCircle, History, Play, Music, Square, Disc, Pause, Volume2 } from "lucide-react";
+import { Clock, Plus, Pencil, Trash2, Star, X, Save, ListTodo, CheckCircle2, ChevronUp, ChevronDown, AlarmClock, Repeat, Speaker, SlidersHorizontal, Languages, Bell, Upload, ToggleLeft, ToggleRight, RefreshCw, Download, FileInput, FileCheck2, Mic, AlertTriangle, Copy, XCircle, History, Play, PlayCircle, Music, Square, Disc, Pause, Volume2, Search } from "lucide-react";
+import { useLocation } from "wouter";
 import { SpellingRule, BellItem, getDailyPlaybackLogs, saveDailyPlaybackLog, DailyPlaybackLog } from "@/context/AppContext";
 import { format } from "date-fns";
 import { motion, AnimatePresence } from "framer-motion";
@@ -21,10 +22,16 @@ export default function LibraryPage() {
   const createAnnouncement = useCreateAnnouncement();
   const updateAnnouncement = useUpdateAnnouncement();
   const deleteAnnouncement = useDeleteAnnouncement();
+  const [, setLocation] = useLocation();
   const {
     autoTranslateEnabled,
     setAutoTranslateEnabled,
     translationEngine,
+    setTextId,
+    setTextEn,
+    setVoice,
+    setVoiceEn,
+    isPreparing,
     musicTracks,
     loadMusicTracks,
     addMusicTrack,
@@ -35,6 +42,9 @@ export default function LibraryPage() {
   } = useAppContext();
 
   const [activeTab, setActiveTab] = useState<'templates' | 'music'>('templates');
+  const [templateSearch, setTemplateSearch] = useState("");
+  const [templateFilter, setTemplateFilter] = useState<'all' | 'favorites'>('all');
+  const [musicSearch, setMusicSearch] = useState("");
   const [deleteMusicTarget, setDeleteMusicTarget] = useState<MusicTrack | null>(null);
   const musicInputRef = useRef<HTMLInputElement>(null);
   const musicImportInputRef = useRef<HTMLInputElement>(null);
@@ -45,11 +55,58 @@ export default function LibraryPage() {
   const [formConflict, setFormConflict] = useState<{ existing: any; reason: string } | null>(null);
   const [deleteAnnId, setDeleteAnnId] = useState<number | null>(null);
 
-  // --- Auto-translate debounce for library modal ---
+  // --- Auto-translate debounce & manual trigger for library modal ---
   const [isTranslatingLib, setIsTranslatingLib] = useState(false);
+  const [isLibEnDraft, setIsLibEnDraft] = useState(false);
   const translateAbortLibRef = useRef<AbortController | null>(null);
   const lastTranslatedLibRef = useRef<string>("");
   const isUserEditingLibIdRef = useRef<boolean>(false);
+
+  const runLibTranslate = async (sourceText: string) => {
+    const trimmed = sourceText.trim();
+    if (!trimmed) return;
+
+    if (translateAbortLibRef.current) translateAbortLibRef.current.abort();
+    const controller = new AbortController();
+    translateAbortLibRef.current = controller;
+
+    setIsTranslatingLib(true);
+    try {
+      const res = await fetch("/api/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: trimmed, from: "id", to: "en", engine: translationEngine }),
+        signal: controller.signal,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          data?.message ||
+            "Gagal menerjemahkan teks. Periksa koneksi internet Anda; naskah bahasa Indonesia tetap utuh."
+        );
+      }
+      if (!controller.signal.aborted) {
+        lastTranslatedLibRef.current = trimmed;
+        setForm(f => ({ ...f, contentEn: data.translatedText || "" }));
+        setIsLibEnDraft(Boolean(data.translatedText));
+      }
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        console.warn("[SIMANTU] Library auto-translate failed:", err);
+        toast({
+          title: "Terjemahan Otomatis Gagal",
+          description:
+            err?.message ||
+            "Tidak dapat terhubung ke layanan terjemahan. Naskah bahasa Indonesia tetap utuh dan teks bahasa Inggris dapat diisi manual.",
+          variant: "destructive",
+        });
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setIsTranslatingLib(false);
+      }
+    }
+  };
 
   useEffect(() => {
     if (!autoTranslateEnabled || !showForm) return;
@@ -64,45 +121,53 @@ export default function LibraryPage() {
 
     if (trimmed === lastTranslatedLibRef.current) return;
 
-    const timer = setTimeout(async () => {
+    const timer = setTimeout(() => {
       isUserEditingLibIdRef.current = false;
-      if (translateAbortLibRef.current) translateAbortLibRef.current.abort();
-      const controller = new AbortController();
-      translateAbortLibRef.current = controller;
-
-      setIsTranslatingLib(true);
-      try {
-        const res = await fetch("/api/translate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: trimmed, from: "id", to: "en", engine: translationEngine }),
-          signal: controller.signal,
-        });
-        if (!res.ok) throw new Error("Translate failed");
-        const data = await res.json();
-        if (!controller.signal.aborted) {
-          lastTranslatedLibRef.current = trimmed;
-          setForm(f => ({ ...f, contentEn: data.translatedText || "" }));
-        }
-      } catch (err: any) {
-        if (err.name !== "AbortError") {
-          console.warn("[SIMANTU] Library auto-translate failed:", err);
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setIsTranslatingLib(false);
-        }
-      }
+      void runLibTranslate(trimmed);
     }, 1000);
 
     return () => clearTimeout(timer);
   }, [form.contentId, autoTranslateEnabled, showForm, translationEngine]);
+
+  const filteredTemplates = useMemo(() => {
+    const q = templateSearch.trim().toLowerCase();
+    return announcements.filter((a) => {
+      if (templateFilter === "favorites" && !a.isFavorite) return false;
+      if (!q) return true;
+      return (
+        a.title.toLowerCase().includes(q) ||
+        a.contentId.toLowerCase().includes(q) ||
+        a.contentEn.toLowerCase().includes(q)
+      );
+    });
+  }, [announcements, templateFilter, templateSearch]);
+
+  const filteredMusicTracks = useMemo(() => {
+    const q = musicSearch.trim().toLowerCase();
+    if (!q) return musicTracks;
+    return musicTracks.filter((m) => m.name.toLowerCase().includes(q));
+  }, [musicTracks, musicSearch]);
+
+  const handleLoadToDashboard = (ann: typeof announcements[0]) => {
+    if (isPreparing) return;
+    setTextId(ann.contentId);
+    setTextEn(ann.contentEn);
+    const voiceParts = (ann.voice || "Pria").split("/");
+    setVoice(voiceParts[0]);
+    setVoiceEn(voiceParts[1] || voiceParts[0]);
+    toast({
+      title: "Template Dimuat ke Dashboard",
+      description: `"${ann.title}" siap diperiksa atau disiarkan.`,
+    });
+    setLocation("/");
+  };
 
   const openCreate = () => {
     setEditingId(null);
     setForm({ title: "", contentId: "", contentEn: "", voiceId: "Pria", voiceEn: "Pria" });
     isUserEditingLibIdRef.current = false;
     lastTranslatedLibRef.current = "";  // Reset translate tracking for new form
+    setIsLibEnDraft(false);
     setShowForm(true);
   };
 
@@ -112,6 +177,7 @@ export default function LibraryPage() {
     setForm({ title: ann.title, contentId: ann.contentId, contentEn: ann.contentEn, voiceId: voiceParts[0], voiceEn: voiceParts[1] || voiceParts[0] });
     isUserEditingLibIdRef.current = false;
     lastTranslatedLibRef.current = ann.contentId.trim();  // Prevent auto-translate from overwriting existing English text
+    setIsLibEnDraft(false);
     setShowForm(true);
   };
 
@@ -417,6 +483,19 @@ export default function LibraryPage() {
   type ImportConflictAction = 'overwrite' | 'skip' | null;
   const [importConflicts, setImportConflicts] = useState<{ duplicates: any[]; newItems: any[] } | null>(null);
 
+  // Close open Library modals with Escape
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (formConflict) setFormConflict(null);
+      else if (importConflicts && !isImporting) setImportConflicts(null);
+      else if (musicImportConflicts && !isImporting) setMusicImportConflicts(null);
+      else if (showForm) setShowForm(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [formConflict, importConflicts, musicImportConflicts, showForm, isImporting]);
+
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -446,13 +525,22 @@ export default function LibraryPage() {
       const newItems: any[] = [];
 
       for (const item of imported) {
-        if (!item.title || typeof item.title !== "string") continue;
-        const isTitleMatch = existingTitles.has(item.title.trim().toLowerCase());
-        const isContentMatch = Boolean(item.contentId?.trim() && existingContents.has(item.contentId.trim().toLowerCase()));
+        if (!item || typeof item !== "object" || typeof item.title !== "string" || !item.title.trim()) continue;
+        const normalizedTitle = item.title.trim();
+        const normalizedContentId = typeof item.contentId === "string" ? item.contentId : "";
+        const normalizedContentEn = typeof item.contentEn === "string" ? item.contentEn : "";
+        const normalizedItem = {
+          ...item,
+          title: normalizedTitle,
+          contentId: normalizedContentId,
+          contentEn: normalizedContentEn,
+        };
+        const isTitleMatch = existingTitles.has(normalizedTitle.toLowerCase());
+        const isContentMatch = Boolean(normalizedContentId.trim() && existingContents.has(normalizedContentId.trim().toLowerCase()));
 
         if (isTitleMatch || isContentMatch) {
           duplicates.push({
-            ...item,
+            ...normalizedItem,
             _conflictReason: isTitleMatch && isContentMatch
               ? "Judul & Naskah sama"
               : isTitleMatch
@@ -460,8 +548,12 @@ export default function LibraryPage() {
                 : "Isi naskah sama",
           });
         } else {
-          newItems.push(item);
+          newItems.push(normalizedItem);
         }
+      }
+
+      if (duplicates.length === 0 && newItems.length === 0) {
+        throw new Error("File JSON tidak berisi data template pengumuman yang valid (pastikan setiap item memiliki judul).");
       }
 
       if (duplicates.length > 0) {
@@ -530,10 +622,22 @@ export default function LibraryPage() {
           }
         }
       } else if (strategy === 'keep-both') {
-        // TETAP MASUKKAN DUPLIKAT: Simpan sebagai naskah baru dengan akhiran (Salinan)
+        // TETAP MASUKKAN DUPLIKAT: Simpan sebagai naskah baru dengan penomoran (Salinan) yang unik
+        const takenTitles = new Set(announcements.map((a: any) => a.title.trim().toLowerCase()));
+        for (const item of itemsToAdd) {
+          takenTitles.add(item.title.trim().toLowerCase());
+        }
         for (const item of duplicateItems) {
+          const base = item.title.trim();
+          let candidate = `${base} (Salinan)`;
+          let idx = 2;
+          while (takenTitles.has(candidate.toLowerCase())) {
+            candidate = `${base} (Salinan ${idx})`;
+            idx++;
+          }
+          takenTitles.add(candidate.toLowerCase());
           await createAnnouncement.mutateAsync({
-            title: `${item.title} (Salinan)`,
+            title: candidate,
             contentId: item.contentId || "",
             contentEn: item.contentEn || "",
             voice: item.voice || "Pria/Pria",
@@ -567,39 +671,35 @@ export default function LibraryPage() {
 
   return (
     <div className="h-full w-full bg-neutral-900 flex p-1.5 sm:p-3 lg:p-4 font-sans selection:bg-[#F9BB00] selection:text-[#004175]">
-      <div className="flex-1 w-full max-w-[2560px] mx-auto bg-gray-50 rounded-2xl shadow-2xl overflow-hidden flex flex-col md:flex-row relative ring-1 ring-white/10">
+      <div className="flex-1 w-full max-w-[2560px] mx-auto bg-[#e8eff6] rounded-2xl shadow-2xl overflow-hidden flex flex-col md:flex-row relative ring-1 ring-white/10">
         <Sidebar />
 
         <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden relative">
           <div className="absolute top-0 right-0 w-64 h-64 bg-blue-500/5 rounded-full -mr-32 -mt-32 blur-3xl pointer-events-none" />
 
-          <header className="min-h-20 sm:min-h-24 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-4 sm:px-6 lg:px-8 py-3.5 sm:py-4 border-b border-gray-100 bg-white/50 backdrop-blur-md shrink-0 relative z-10">
-            <div>
-              <div className="flex items-center gap-2 mb-0.5 sm:mb-1">
-                <div className="w-2 h-2 rounded-full bg-[#004175]" />
-                <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">Pustaka Media</span>
-              </div>
-              <h1 className="font-display text-xl sm:text-2xl lg:text-3xl font-black text-[#004175] tracking-tight">Announcement Library</h1>
-              <p className="text-xs text-gray-400 mt-0.5 hidden sm:block">Kelola template siaran dan koleksi musik pengiring jam tutup</p>
+          <header className="min-h-[76px] sm:min-h-[80px] flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-4 sm:px-6 lg:px-8 py-3.5 border-b-2 border-[#004175]/15 bg-white shadow-xs shrink-0 relative z-10">
+            <div className="min-w-0">
+              <h1 className="font-display text-xl sm:text-2xl font-black text-[#004175] tracking-tight leading-tight truncate">Pustaka Pengumuman</h1>
+              <p className="text-xs sm:text-sm text-gray-600 font-medium hidden sm:block truncate mt-0.5">Kelola template siaran dwibahasa dan koleksi musik pengiring jam tutup</p>
             </div>
 
             {activeTab === 'templates' ? (
-              <div className="flex w-full sm:w-auto items-center gap-2 flex-wrap">
+              <div className="flex w-full sm:w-auto items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
                 <button
                   onClick={handleExport}
                   disabled={announcements.length === 0}
-                  className="flex items-center gap-1.5 px-3 py-2.5 bg-gray-100 text-gray-600 rounded-xl font-semibold text-sm hover:bg-gray-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  title="Export semua template ke JSON"
+                  className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="Ekspor semua template ke berkas JSON"
                 >
-                  <Download className="w-4 h-4" /> Export
+                  <Download className="w-4 h-4 shrink-0" /> Ekspor
                 </button>
                 <button
                   onClick={() => importInputRef.current?.click()}
                   disabled={isImporting}
-                  className="flex items-center gap-1.5 px-3 py-2.5 bg-gray-100 text-gray-600 rounded-xl font-semibold text-sm hover:bg-gray-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  title="Import template dari file JSON"
+                  className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="Impor template dari berkas JSON"
                 >
-                  <Upload className="w-4 h-4" /> {isImporting ? "Importing..." : "Import"}
+                  <Upload className="w-4 h-4 shrink-0" /> {isImporting ? "Mengimpor..." : "Impor"}
                 </button>
                 <input
                   ref={importInputRef}
@@ -610,28 +710,28 @@ export default function LibraryPage() {
                 />
                 <button
                   onClick={openCreate}
-                  className="flex items-center justify-center gap-2 px-5 py-2.5 bg-[#004175] text-white rounded-xl font-semibold text-sm hover:bg-[#003159] transition-colors shadow-lg shadow-[#004175]/20"
+                  className="flex items-center justify-center gap-1.5 px-4 py-2 bg-[#004175] text-white rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-[#003159] transition-colors shadow-md shadow-[#004175]/20"
                 >
-                  <Plus className="w-4 h-4" /> Buat Template
+                  <Plus className="w-4 h-4 shrink-0" /> Buat Template
                 </button>
               </div>
             ) : (
-              <div className="flex w-full sm:w-auto items-center gap-2 flex-wrap">
+              <div className="flex w-full sm:w-auto items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
                 <button
                   onClick={handleExportMusic}
                   disabled={musicTracks.length === 0}
-                  className="flex items-center gap-1.5 px-3 py-2.5 bg-gray-100 text-gray-600 rounded-xl font-semibold text-sm hover:bg-gray-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  title="Export semua lagu penutup ke file JSON"
+                  className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="Ekspor semua lagu penutup ke berkas JSON"
                 >
-                  <Download className="w-4 h-4" /> Export
+                  <Download className="w-4 h-4 shrink-0" /> Ekspor
                 </button>
                 <button
                   onClick={() => musicImportInputRef.current?.click()}
                   disabled={isImporting}
-                  className="flex items-center gap-1.5 px-3 py-2.5 bg-gray-100 text-gray-600 rounded-xl font-semibold text-sm hover:bg-gray-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  title="Import koleksi lagu dari file JSON"
+                  className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="Impor koleksi lagu dari berkas JSON"
                 >
-                  <Upload className="w-4 h-4" /> {isImporting ? "Importing..." : "Import"}
+                  <Upload className="w-4 h-4 shrink-0" /> {isImporting ? "Mengimpor..." : "Impor"}
                 </button>
                 <input
                   ref={musicImportInputRef}
@@ -666,30 +766,31 @@ export default function LibraryPage() {
                 />
                 <button
                   onClick={() => musicInputRef.current?.click()}
-                  className="flex items-center justify-center gap-2 px-5 py-2.5 bg-[#004175] text-white rounded-xl font-semibold text-sm hover:bg-[#003159] transition-colors shadow-lg shadow-[#004175]/20"
+                  title="Unggah berkas audio lagu penutup (MP3/WAV, maks. 25 MB)"
+                  className="flex items-center justify-center gap-1.5 px-4 py-2 bg-[#004175] text-white rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-[#003159] transition-colors shadow-md shadow-[#004175]/20"
                 >
-                  <Plus className="w-4 h-4" /> Upload Lagu (MP3/WAV)
+                  <Plus className="w-4 h-4 shrink-0" /> Unggah Lagu
                 </button>
               </div>
             )}
           </header>
 
-          <div className="flex-1 overflow-y-auto p-3 sm:p-6 lg:p-8 relative z-10 styled-scrollbar">
-            <div className="max-w-6xl mx-auto">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-5 lg:p-6 relative z-10 styled-scrollbar">
+            <div className="w-full space-y-5">
               {/* Segmented Pill Tabs */}
-              <div className="flex flex-wrap items-center gap-1.5 p-1 bg-gray-200/60 rounded-2xl w-full sm:w-fit mb-5 sm:mb-6 border border-gray-200/80">
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-white rounded-xl w-full sm:w-fit border-2 border-[#004175]/20 shadow-xs">
                 <button
                   onClick={() => setActiveTab('templates')}
-                  className={`flex-1 sm:flex-initial justify-center px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 sm:gap-2 ${
+                  className={`flex-1 sm:flex-initial justify-center px-3.5 sm:px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
                     activeTab === 'templates'
-                      ? 'bg-white text-[#004175] shadow-sm'
-                      : 'text-gray-500 hover:text-gray-800'
+                      ? 'bg-[#004175] text-white shadow-sm'
+                      : 'text-gray-700 hover:text-[#004175] hover:bg-blue-50/60'
                   }`}
                 >
-                  <FileInput className="w-3.5 h-3.5 shrink-0" />
+                  <FileInput className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'templates' ? 'text-[#F9BB00]' : 'text-[#004175]'}`} />
                   <span className="truncate">Template Pengumuman</span>
                   <span className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 ${
-                    activeTab === 'templates' ? 'bg-blue-50 text-[#004175]' : 'bg-gray-200 text-gray-600'
+                    activeTab === 'templates' ? 'bg-white/15 text-[#F9BB00]' : 'bg-gray-100 text-gray-700'
                   }`}>
                     {announcements.length}
                   </span>
@@ -697,16 +798,16 @@ export default function LibraryPage() {
 
                 <button
                   onClick={() => setActiveTab('music')}
-                  className={`flex-1 sm:flex-initial justify-center px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 sm:gap-2 ${
+                  className={`flex-1 sm:flex-initial justify-center px-3.5 sm:px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
                     activeTab === 'music'
-                      ? 'bg-white text-[#004175] shadow-sm'
-                      : 'text-gray-500 hover:text-gray-800'
+                      ? 'bg-[#004175] text-white shadow-sm'
+                      : 'text-gray-700 hover:text-[#004175] hover:bg-blue-50/60'
                   }`}
                 >
-                  <Music className="w-3.5 h-3.5 text-[#004175] shrink-0" />
+                  <Music className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'music' ? 'text-[#F9BB00]' : 'text-[#004175]'}`} />
                   <span className="truncate">Musik Penutup</span>
                   <span className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 ${
-                    activeTab === 'music' ? 'bg-blue-50 text-[#004175]' : 'bg-gray-200 text-gray-600'
+                    activeTab === 'music' ? 'bg-white/15 text-[#F9BB00]' : 'bg-gray-100 text-gray-700'
                   }`}>
                     {musicTracks.length}
                   </span>
@@ -715,82 +816,96 @@ export default function LibraryPage() {
 
               {activeTab === 'music' ? (
                 /* ==================== OUTRO MUSIC TAB ==================== */
-                <div className="space-y-6">
-                  {/* Clean Info Banner */}
-                  <div className="p-4 sm:p-5 rounded-2xl bg-white border border-gray-200/80 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                    <div className="flex items-center gap-3.5">
-                      <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#004175] flex items-center justify-center shrink-0 border border-blue-100">
-                        <Music className="w-5 h-5" />
+                <div className="space-y-4">
+                  {/* Search Bar for Closing Music */}
+                  {musicTracks.length > 0 && (
+                    <div className="bg-white p-3 rounded-2xl border-2 border-[#004175]/20 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="relative flex-1">
+                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#004175]/70 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={musicSearch}
+                          onChange={(e) => setMusicSearch(e.target.value)}
+                          placeholder="Cari nama lagu penutup..."
+                          aria-label="Cari lagu penutup"
+                          className="w-full pl-9 pr-9 py-2 rounded-xl bg-gray-50 border border-gray-300 text-sm font-medium text-gray-900 placeholder:text-gray-500 focus:outline-none focus:bg-white focus:border-[#004175] focus:ring-4 focus:ring-[#004175]/10 transition-all"
+                        />
+                        {musicSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setMusicSearch("")}
+                            aria-label="Hapus pencarian lagu"
+                            title="Hapus pencarian lagu"
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-gray-500 hover:text-[#004175] hover:bg-gray-200/70 transition-colors"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
-                      <div>
-                        <h3 className="font-bold text-sm sm:text-base text-[#004175]">
-                          Koleksi Lagu Penutup Gedung &amp; Kantor
-                        </h3>
-                        <p className="text-xs text-gray-500 mt-0.5">
-                          Tersimpan secara lokal di komputer ini. Musik akan berputar otomatis setelah pembacaan pengumuman jam tutup selesai.
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
-                      <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200/60">
-                        ✓ Siap Offline &amp; Bebas Iklan
+                      <span className="text-xs font-bold text-[#004175] bg-blue-50 border border-blue-200/80 px-3 py-1.5 rounded-xl shrink-0 self-end sm:self-center">
+                        Menampilkan {filteredMusicTracks.length} dari {musicTracks.length} lagu
                       </span>
                     </div>
-                  </div>
+                  )}
 
                   {/* Music Track List — Clean Table Format */}
                   {musicTracks.length === 0 ? (
-                    <div className="py-16 px-6 text-center rounded-2xl bg-white border border-dashed border-gray-300 shadow-xs">
+                    <div className="py-16 px-6 text-center rounded-2xl bg-white border-2 border-dashed border-gray-300 shadow-xs">
                       <div className="w-14 h-14 rounded-2xl bg-blue-50 text-[#004175] mx-auto flex items-center justify-center mb-3">
                         <Disc className="w-7 h-7" />
                       </div>
-                      <h4 className="font-bold text-sm sm:text-base text-[#004175]">Belum Ada Lagu Tersimpan</h4>
-                      <p className="text-xs text-gray-500 mt-1 max-w-md mx-auto">
-                        Klik tombol <strong>"Upload Lagu (MP3/WAV)"</strong> untuk menambahkan file musik, atau <strong>"Import"</strong> untuk memuat koleksi musik.
+                      <h4 className="font-bold text-base text-[#004175]">Belum Ada Lagu Tersimpan</h4>
+                      <p className="text-xs sm:text-sm text-gray-600 mt-1 max-w-md mx-auto">
+                        Klik tombol <strong>"Unggah Lagu (MP3/WAV)"</strong> untuk menambahkan file musik, atau <strong>"Impor"</strong> untuk memuat koleksi musik.
                       </p>
                       <button
                         onClick={() => musicInputRef.current?.click()}
-                        className="mt-4 px-5 py-2.5 rounded-xl bg-[#004175] hover:bg-[#003159] text-white font-semibold text-xs transition-colors inline-flex items-center gap-1.5 shadow-lg shadow-[#004175]/20"
+                        className="mt-4 px-5 py-2.5 rounded-xl bg-[#004175] hover:bg-[#003159] text-white font-bold text-xs sm:text-sm transition-colors inline-flex items-center gap-1.5 shadow-lg shadow-[#004175]/20"
                       >
-                        <Upload className="w-3.5 h-3.5" /> Pilih File Musik Sekarang
+                        <Upload className="w-4 h-4" /> Pilih File Musik Sekarang
                       </button>
                     </div>
+                  ) : filteredMusicTracks.length === 0 ? (
+                    <div className="py-12 px-6 text-center rounded-2xl bg-white border border-dashed border-gray-300">
+                      <p className="text-sm font-bold text-gray-700 mb-1">Lagu tidak ditemukan</p>
+                      <p className="text-xs text-gray-500">Tidak ada lagu yang cocok dengan pencarian &ldquo;{musicSearch}&rdquo;.</p>
+                    </div>
                   ) : (
-                    <div className="bg-white rounded-2xl border border-gray-200/80 shadow-xs overflow-hidden">
+                    <div className="bg-white rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/8 overflow-hidden">
                       <div className="overflow-x-auto">
                         <table className="w-full text-left border-collapse">
                           <thead>
-                            <tr className="border-b border-gray-100 bg-gray-50/60 text-[10px] font-black uppercase tracking-wider text-gray-400">
-                              <th className="hidden sm:table-cell py-3 px-3 sm:px-4 w-10 text-center">#</th>
+                            <tr className="border-b-2 border-[#004175]/15 bg-[#eef3f8] text-xs font-extrabold uppercase tracking-wider text-[#004175]">
+                              <th className="hidden sm:table-cell py-3 px-3 sm:px-4 w-12 text-center">#</th>
                               <th className="py-3 px-3 sm:px-4">Nama Lagu</th>
                               <th className="py-3 px-2 sm:px-4 w-24 sm:w-28 text-center">Durasi</th>
                               <th className="hidden md:table-cell py-3 px-3 sm:px-4 w-24 text-center">Ukuran</th>
-                              <th className="py-3 px-3 sm:px-4 w-32 sm:w-40 text-right">Aksi</th>
+                              <th className="py-3 px-3 sm:px-4 w-36 sm:w-44 text-right">Aksi</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-gray-100 text-xs">
-                            {musicTracks.map((track, idx) => {
+                          <tbody className="divide-y divide-slate-200 text-xs sm:text-sm">
+                            {filteredMusicTracks.map((track, idx) => {
                               const isPreviewing = activeMusicPreviewId === track.id;
                               return (
                                 <tr
                                   key={track.id}
-                                  className={`hover:bg-blue-50/30 transition-colors ${
-                                    isPreviewing ? 'bg-blue-50/50' : ''
+                                  className={`hover:bg-blue-50/40 transition-colors ${
+                                    isPreviewing ? 'bg-blue-50/60' : ''
                                   }`}
                                 >
-                                  <td className="hidden sm:table-cell py-3 px-3 sm:px-4 text-center text-gray-400 font-mono text-[11px]">
+                                  <td className="hidden sm:table-cell py-3.5 px-3 sm:px-4 text-center text-gray-600 font-mono text-xs font-bold">
                                     {idx + 1}
                                   </td>
-                                  <td className="py-3 px-3 sm:px-4 max-w-[180px] sm:max-w-xs md:max-w-md">
+                                  <td className="py-3.5 px-3 sm:px-4 max-w-[200px] sm:max-w-xs md:max-w-md">
                                     <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                                       <button
                                         onClick={() => previewMusicTrack(track.id)}
-                                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                                        className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
                                           isPreviewing
                                             ? 'bg-red-500 text-white shadow-sm'
-                                            : 'bg-blue-50 text-[#004175] hover:bg-blue-100'
+                                            : 'bg-blue-50 text-[#004175] border border-blue-200 hover:bg-blue-100'
                                         }`}
-                                        title={isPreviewing ? "Stop Pratinjau" : "Putar Pratinjau"}
+                                        title={isPreviewing ? "Hentikan pratinjau" : "Dengarkan pratinjau"}
                                       >
                                         {isPreviewing ? (
                                           <Square className="w-3.5 h-3.5 fill-white" />
@@ -799,38 +914,38 @@ export default function LibraryPage() {
                                         )}
                                       </button>
                                       <div className="min-w-0 flex-1">
-                                        <p className="font-bold text-[#004175] truncate" title={track.name}>
+                                        <p className="font-bold text-[#004175] truncate text-sm" title={track.name}>
                                           {track.name}
                                         </p>
-                                        <span className="text-[10px] text-gray-400 block truncate">
+                                        <span className="text-xs text-gray-600 block truncate">
                                           {format(new Date(track.createdAt), 'dd MMM yyyy, HH:mm')}
                                         </span>
                                       </div>
                                     </div>
                                   </td>
-                                  <td className="py-3 px-2 sm:px-4 text-center">
-                                    <span className="font-mono font-bold text-[#004175] bg-blue-50 px-2 py-0.5 rounded-md text-[11px]">
+                                  <td className="py-3.5 px-2 sm:px-4 text-center">
+                                    <span className="font-mono font-bold text-[#004175] bg-blue-50 border border-blue-200/80 px-2.5 py-1 rounded-md text-xs">
                                       {track.duration
                                         ? `${Math.floor(track.duration / 60)}:${(track.duration % 60).toString().padStart(2, '0')}`
                                         : 'Audio'}
                                     </span>
                                   </td>
-                                  <td className="hidden md:table-cell py-3 px-3 sm:px-4 text-center font-mono text-gray-500 text-[11px]">
+                                  <td className="hidden md:table-cell py-3.5 px-3 sm:px-4 text-center font-mono text-gray-700 font-semibold text-xs">
                                     {(track.size / (1024 * 1024)).toFixed(1)} MB
                                   </td>
-                                  <td className="py-3 px-3 sm:px-4 text-right">
+                                  <td className="py-3.5 px-3 sm:px-4 text-right">
                                     <div className="flex items-center justify-end gap-1.5">
                                       <button
                                         onClick={() => previewMusicTrack(track.id)}
-                                        className={`px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1 ${
+                                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1 ${
                                           isPreviewing
-                                            ? 'bg-red-50 text-red-600 hover:bg-red-100'
-                                            : 'bg-blue-50 text-[#004175] hover:bg-blue-100'
+                                            ? 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100'
+                                            : 'bg-blue-50 text-[#004175] border border-blue-200 hover:bg-blue-100'
                                         }`}
                                       >
                                         {isPreviewing ? (
                                           <>
-                                            <Square className="w-3 h-3 fill-red-600" /> <span className="hidden sm:inline">Stop</span>
+                                            <Square className="w-3 h-3 fill-red-600" /> <span className="hidden sm:inline">Hentikan</span>
                                           </>
                                         ) : (
                                           <>
@@ -867,44 +982,112 @@ export default function LibraryPage() {
                 </div>
               ) : (
                 <>
+                  {/* Search & Filter Bar for Library Templates */}
+                  <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white p-3 rounded-2xl border-2 border-[#004175]/20 shadow-sm">
+                    <div className="relative flex-1">
+                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#004175]/65 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={templateSearch}
+                        onChange={(e) => setTemplateSearch(e.target.value)}
+                        placeholder="Cari judul atau isi template pengumuman..."
+                        aria-label="Cari template di pustaka"
+                        className="w-full pl-9 pr-9 py-2 rounded-xl bg-gray-50 border border-gray-300 text-sm font-medium text-gray-800 placeholder:text-gray-500 focus:outline-none focus:bg-white focus:border-[#004175] focus:ring-4 focus:ring-[#004175]/10 transition-all"
+                      />
+                      {templateSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setTemplateSearch("")}
+                          aria-label="Hapus pencarian"
+                          title="Hapus pencarian"
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-gray-500 hover:text-[#004175] hover:bg-gray-200/70 transition-colors"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-xl border border-gray-300 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setTemplateFilter("all")}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                          templateFilter === "all"
+                            ? "bg-[#004175] text-white shadow-xs"
+                            : "text-gray-700 hover:text-[#004175] hover:bg-white/70"
+                        }`}
+                      >
+                        Semua ({announcements.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTemplateFilter("favorites")}
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                          templateFilter === "favorites"
+                            ? "bg-[#004175] text-[#F9BB00] shadow-xs"
+                            : "text-gray-700 hover:text-[#004175] hover:bg-white/70"
+                        }`}
+                      >
+                        <Star className={`w-3.5 h-3.5 ${templateFilter === "favorites" ? "fill-[#F9BB00] text-[#F9BB00]" : "text-amber-500"}`} />
+                        Favorit ({announcements.filter((a) => a.isFavorite).length})
+                      </button>
+                    </div>
+                  </div>
+
+                  {filteredTemplates.length === 0 ? (
+                    <div className="text-center py-14 bg-white rounded-2xl border border-dashed border-gray-300">
+                      <p className="text-gray-600 font-bold text-sm mb-1">Tidak ada template yang cocok</p>
+                      <p className="text-gray-400 text-xs">
+                        {templateSearch ? `Tidak ditemukan hasil untuk "${templateSearch}".` : "Belum ada template yang ditandai sebagai Favorit."}
+                      </p>
+                    </div>
+                  ) : (
+                    <>
                   <div className="space-y-3 sm:grid sm:grid-cols-2 sm:gap-3 sm:space-y-0 lg:hidden">
-                    {announcements.map((ann) => {
+                    {filteredTemplates.map((ann) => {
                       const parts = (ann.voice || "Pria").split("/");
                       const vId = parts[0];
                       const vEn = parts[1] || parts[0];
 
                       return (
-                        <article key={ann.id} className="flex h-full flex-col rounded-2xl border border-gray-100 bg-white p-4 shadow-sm">
+                        <article key={ann.id} className="flex h-full flex-col rounded-2xl border-2 border-[#004175]/20 border-l-4 border-l-[#004175] bg-white p-4 shadow-md shadow-[#004175]/8">
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0 flex-1">
-                              <p className="truncate text-sm font-bold text-[#004175]">{ann.title}</p>
+                              <p className="line-clamp-2 break-words text-sm font-bold text-[#004175]" title={ann.title}>{ann.title}</p>
                             </div>
                             <button
                               onClick={() => updateAnnouncement.mutate({ id: ann.id, isFavorite: !ann.isFavorite })}
                               title={ann.isFavorite ? 'Hapus dari favorit' : 'Tambah ke favorit'}
-                              className="shrink-0 text-gray-300 transition-colors hover:text-[#F9BB00]"
+                              className="shrink-0 text-gray-400 transition-colors hover:text-[#F9BB00]"
                             >
                               <Star className={`h-4 w-4 ${ann.isFavorite ? 'fill-[#F9BB00] text-[#F9BB00]' : ''}`} />
                             </button>
                           </div>
 
                           <div className="mt-3 grid grid-cols-1 gap-2">
-                            <div className="rounded-xl bg-gray-50 px-3 py-2">
-                              <p className="mb-0.5 text-[10px] font-black uppercase tracking-wider text-gray-400">Teks Indonesia</p>
-                              <p className="line-clamp-2 break-words text-xs text-gray-600">{ann.contentId || '—'}</p>
+                            <div className="rounded-xl bg-gray-50 px-3 py-2 border border-gray-100">
+                              <p className="mb-0.5 text-[10px] font-black uppercase tracking-wider text-gray-500">Teks Indonesia</p>
+                              <p className="line-clamp-2 break-words text-xs text-gray-700">{ann.contentId || '—'}</p>
                             </div>
-                            <div className="rounded-xl bg-gray-50 px-3 py-2">
-                              <p className="mb-0.5 text-[10px] font-black uppercase tracking-wider text-gray-400">Teks English</p>
-                              <p className="line-clamp-2 break-words text-xs text-gray-600">{ann.contentEn || '—'}</p>
+                            <div className="rounded-xl bg-gray-50 px-3 py-2 border border-gray-100">
+                              <p className="mb-0.5 text-[10px] font-black uppercase tracking-wider text-gray-500">Teks English</p>
+                              <p className="line-clamp-2 break-words text-xs text-gray-700">{ann.contentEn || '—'}</p>
                             </div>
                           </div>
 
                           <div className="mt-3 flex flex-wrap gap-1.5">
-                            <span className="inline-block rounded bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-600">ID: {vId}</span>
-                            <span className="inline-block rounded bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-600">EN: {vEn}</span>
+                            <span className="inline-block rounded bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-700">ID: {vId}</span>
+                            <span className="inline-block rounded bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-[#004175]">EN: {vEn}</span>
                           </div>
 
                           <div className="mt-4 flex items-center justify-end gap-2 pt-1">
+                            <button
+                              onClick={() => handleLoadToDashboard(ann)}
+                              disabled={isPreparing}
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#004175] px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-[#003159] disabled:opacity-50"
+                              title="Muat ke Dashboard"
+                            >
+                              <PlayCircle className="h-3.5 w-3.5" /> Muat
+                            </button>
                             <button
                               onClick={() => openEdit(ann)}
                               className="rounded-lg bg-blue-50 p-2 text-[#004175] transition-colors hover:bg-blue-100"
@@ -914,7 +1097,7 @@ export default function LibraryPage() {
                             </button>
                             <button
                               onClick={() => setDeleteAnnId(ann.id)}
-                              className="rounded-lg bg-red-50 p-2 text-red-500 transition-colors hover:bg-red-100"
+                              className="rounded-lg bg-red-50 p-2 text-red-600 transition-colors hover:bg-red-100"
                               title="Hapus"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -925,38 +1108,38 @@ export default function LibraryPage() {
                     })}
                   </div>
 
-                  <div className="hidden overflow-x-auto rounded-2xl border border-gray-100 bg-white shadow-sm lg:block">
-                    <table className="w-full min-w-[680px] table-fixed text-left">
+                  <div className="hidden overflow-x-auto rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] bg-white shadow-md shadow-[#004175]/8 lg:block">
+                    <table className="w-full min-w-[700px] table-fixed text-left">
                       <thead>
-                        <tr className="border-b border-gray-100 bg-gray-50/80">
-                          <th className="w-[6%] px-3 py-3.5 text-[10px] font-black uppercase tracking-widest text-gray-400"></th>
-                          <th className="w-[20%] px-3 py-3.5 text-[10px] font-black uppercase tracking-widest text-gray-400">Judul</th>
-                          <th className="w-[26%] px-3 py-3.5 text-[10px] font-black uppercase tracking-widest text-gray-400">Teks Indonesia</th>
-                          <th className="w-[26%] px-3 py-3.5 text-[10px] font-black uppercase tracking-widest text-gray-400">Teks English</th>
-                          <th className="w-[12%] px-3 py-3.5 text-[10px] font-black uppercase tracking-widest text-gray-400">Suara</th>
-                          <th className="w-[10%] px-3 py-3.5 text-right text-[10px] font-black uppercase tracking-widest text-gray-400">Aksi</th>
+                        <tr className="border-b-2 border-[#004175]/15 bg-[#eef3f8]">
+                          <th className="w-[5%] px-3 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]"></th>
+                          <th className="w-[21%] px-3 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]">Judul</th>
+                          <th className="w-[25%] px-3 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]">Teks Indonesia</th>
+                          <th className="w-[25%] px-3 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]">Teks Inggris</th>
+                          <th className="w-[10%] px-3 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]">Suara</th>
+                          <th className="w-[14%] px-3 py-3.5 text-right text-xs font-extrabold uppercase tracking-wider text-[#004175]">Aksi</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-gray-50">
-                        {announcements.map((ann) => (
-                          <tr key={ann.id} className="group align-top transition-colors hover:bg-gray-50/60">
+                      <tbody className="divide-y divide-slate-200">
+                        {filteredTemplates.map((ann) => (
+                          <tr key={ann.id} className="group align-top transition-colors hover:bg-blue-50/35">
                             <td className="px-3 py-3.5">
                               <button
                                 onClick={() => updateAnnouncement.mutate({ id: ann.id, isFavorite: !ann.isFavorite })}
                                 title={ann.isFavorite ? 'Hapus dari favorit' : 'Tambah ke favorit'}
-                                className="text-gray-300 transition-colors hover:text-[#F9BB00]"
+                                className="text-gray-400 transition-colors hover:text-[#F9BB00]"
                               >
                                 <Star className={`h-4 w-4 ${ann.isFavorite ? 'fill-[#F9BB00] text-[#F9BB00]' : ''}`} />
                               </button>
                             </td>
                             <td className="px-3 py-3.5">
-                              <p className="line-clamp-2 break-words text-sm font-bold text-[#004175]">{ann.title}</p>
+                              <p className="line-clamp-2 break-words text-sm font-bold text-[#004175]" title={ann.title}>{ann.title}</p>
                             </td>
                             <td className="px-3 py-3.5">
-                              <p className="line-clamp-2 break-words text-xs sm:text-sm text-gray-500">{ann.contentId || '—'}</p>
+                              <p className="line-clamp-2 break-words text-xs sm:text-sm text-gray-600">{ann.contentId || '—'}</p>
                             </td>
                             <td className="px-3 py-3.5">
-                              <p className="line-clamp-2 break-words text-xs sm:text-sm text-gray-500">{ann.contentEn || '—'}</p>
+                              <p className="line-clamp-2 break-words text-xs sm:text-sm text-gray-600">{ann.contentEn || '—'}</p>
                             </td>
                             <td className="px-3 py-3.5">
                               <div className="flex flex-col gap-1">
@@ -966,21 +1149,29 @@ export default function LibraryPage() {
                                   const vEn = parts[1] || parts[0];
                                   return (
                                     <>
-                                      <span className="inline-block w-fit rounded bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-600">ID: {vId}</span>
-                                      <span className="inline-block w-fit rounded bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-600">EN: {vEn}</span>
+                                      <span className="inline-block w-fit rounded bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-700">ID: {vId}</span>
+                                      <span className="inline-block w-fit rounded bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-[#004175]">EN: {vEn}</span>
                                     </>
                                   );
                                 })()}
                               </div>
                             </td>
                             <td className="px-3 py-3.5 text-right">
-                              <div className="flex items-center justify-end gap-1.5 opacity-100 transition-opacity xl:opacity-0 xl:group-hover:opacity-100">
+                              <div className="flex items-center justify-end gap-1.5 opacity-90 transition-opacity group-hover:opacity-100">
+                                <button
+                                  onClick={() => handleLoadToDashboard(ann)}
+                                  disabled={isPreparing}
+                                  className="rounded-lg bg-[#004175]/10 p-2 text-[#004175] transition-colors hover:bg-[#004175] hover:text-white disabled:opacity-40"
+                                  title="Muat ke Dashboard"
+                                >
+                                  <PlayCircle className="h-3.5 w-3.5" />
+                                </button>
                                 <button onClick={() => openEdit(ann)} className="rounded-lg bg-blue-50 p-2 text-[#004175] transition-colors hover:bg-blue-100" title="Edit">
                                   <Pencil className="h-3.5 w-3.5" />
                                 </button>
                                 <button
                                   onClick={() => setDeleteAnnId(ann.id)}
-                                  className="rounded-lg bg-red-50 p-2 text-red-500 transition-colors hover:bg-red-100" title="Hapus"
+                                  className="rounded-lg bg-red-50 p-2 text-red-600 transition-colors hover:bg-red-100" title="Hapus"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -991,6 +1182,8 @@ export default function LibraryPage() {
                       </tbody>
                     </table>
                   </div>
+                    </>
+                  )}
                 </>
               )}
             </div>
@@ -1044,17 +1237,34 @@ export default function LibraryPage() {
                       className="w-full min-h-[220px] px-4 py-3 rounded-xl bg-gray-50 border border-gray-200 text-gray-800 resize-y focus:outline-none focus:ring-2 focus:ring-[#004175]/20 transition-all" />
                   </div>
                   <div>
-                    <div className="flex items-center mb-1.5 h-[28px]">
-                      <label className="text-xs font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
-                        Teks English
+                    <div className="flex items-center justify-between gap-2 mb-1.5 min-h-[28px] flex-wrap">
+                      <label className="text-xs font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1.5 flex-wrap">
+                        <span>Teks English</span>
                         {isTranslatingLib && (
-                          <span className="text-emerald-600 font-semibold normal-case animate-pulse">
-                            Translating ({translationEngine === "deepl" ? "DeepL" : "Google"})...
+                          <span className="bg-emerald-50 border border-emerald-200 text-emerald-700 px-2 py-0.5 rounded text-[10px] font-semibold normal-case animate-pulse">
+                            Menerjemahkan ({translationEngine === "deepl" ? "DeepL" : "Google"})...
+                          </span>
+                        )}
+                        {!isTranslatingLib && isLibEnDraft && form.contentEn.trim() && (
+                          <span className="bg-amber-50 border border-amber-200 text-amber-800 px-2 py-0.5 rounded text-[10px] font-semibold normal-case">
+                            Draf Terjemahan — Periksa sebelum disimpan
                           </span>
                         )}
                       </label>
+                      {form.contentId.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => void runLibTranslate(form.contentId)}
+                          disabled={isTranslatingLib}
+                          title="Terjemahkan teks Indonesia ke bahasa Inggris sekarang"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-gray-200 text-[10px] font-bold text-[#004175] hover:bg-blue-50 hover:border-[#004175]/40 disabled:opacity-45 transition-colors"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${isTranslatingLib ? "animate-spin" : ""}`} />
+                          <span>Terjemahkan</span>
+                        </button>
+                      )}
                     </div>
-                    <textarea value={form.contentEn} onChange={e => { isUserEditingLibIdRef.current = false; setForm(f => ({ ...f, contentEn: e.target.value })); }}
+                    <textarea value={form.contentEn} onChange={e => { isUserEditingLibIdRef.current = false; setIsLibEnDraft(false); setForm(f => ({ ...f, contentEn: e.target.value })); }}
                       placeholder="Enter English text..."
                       className="w-full min-h-[220px] px-4 py-3 rounded-xl bg-gray-50 border border-gray-200 text-gray-800 resize-y focus:outline-none focus:ring-2 focus:ring-[#004175]/20 transition-all" />
                   </div>
@@ -1822,6 +2032,34 @@ export function SchedulerPage() {
     setShowForm(true);
   };
 
+  // Detect schedule time collision with OTHER active announcements at the exact same HH:mm
+  const sameTimeOtherSchedules = useMemo(() => {
+    if (!showForm || !formTime) return [];
+    return schedules.filter((s) => {
+      if (editingId && s.id === editingId) return false;
+      if (s.status === "Done" && !s.recurring) return false;
+      if (s.announcementId === formAnnId) return false;
+      const sTime = format(new Date(s.playTime), "HH:mm");
+      if (sTime !== formTime) return false;
+      // If both recurring with specific days, check overlap
+      if (formRecurring && s.recurring && formDaysOfWeek.length > 0 && s.daysOfWeek && s.daysOfWeek.length > 0) {
+        return formDaysOfWeek.some((d) => s.daysOfWeek!.includes(d));
+      }
+      return true;
+    });
+  }, [showForm, formTime, formAnnId, editingId, schedules, formRecurring, formDaysOfWeek]);
+
+  // Close open Scheduler modals with Escape
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (scheduleImportConflicts && !isImportingSchedules) setScheduleImportConflicts(null);
+      else if (showForm) setShowForm(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [scheduleImportConflicts, isImportingSchedules, showForm]);
+
   const isSubmittingScheduleRef = useRef(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -1947,8 +2185,13 @@ export function SchedulerPage() {
       // Local map of announcements so if we auto-create missing templates, we don't duplicate them
       const currentAnns = [...announcements];
       const prepared: any[] = [];
+      let skippedUnmatched = 0;
 
       for (const item of rawItems) {
+        if (!item || typeof item !== "object") {
+          skippedUnmatched++;
+          continue;
+        }
         let resolvedAnn = null;
         const snap = item.announcementSnapshot;
         if (snap && typeof snap.title === "string") {
@@ -1975,10 +2218,10 @@ export function SchedulerPage() {
         if (!resolvedAnn && typeof item.announcementId === "number") {
           resolvedAnn = currentAnns.find((a) => a.id === item.announcementId) || null;
         }
-        if (!resolvedAnn && currentAnns.length > 0) {
-          resolvedAnn = currentAnns[0];
+        if (!resolvedAnn) {
+          skippedUnmatched++;
+          continue;
         }
-        if (!resolvedAnn) continue;
 
         const timeHHmm =
           typeof item.timeHHmm === "string" && /^\d{2}:\d{2}$/.test(item.timeHHmm)
@@ -2043,7 +2286,7 @@ export function SchedulerPage() {
         setIsImportingSchedules(false);
         toast({
           title: "Tidak Ada Jadwal Valid",
-          description: "Pastikan minimal ada 1 pengumuman di pustaka sebelum mengimpor jadwal.",
+          description: "Tidak ada jadwal yang cocok dengan template pustaka maupun menyertakan snapshot template.",
           variant: "destructive",
         });
         return;
@@ -2084,7 +2327,10 @@ export function SchedulerPage() {
       setIsImportingSchedules(false);
       toast({
         title: "✅ Import Jadwal Berhasil",
-        description: `${importedCount} jadwal siaran berhasil ditambahkan.`,
+        description:
+          skippedUnmatched > 0
+            ? `${importedCount} jadwal ditambahkan, ${skippedUnmatched} entri tanpa template yang cocok dilewati.`
+            : `${importedCount} jadwal siaran berhasil ditambahkan.`,
       });
     } catch (err: any) {
       setIsImportingSchedules(false);
@@ -2148,36 +2394,33 @@ export function SchedulerPage() {
 
   return (
     <div className="h-full w-full bg-neutral-900 flex p-1.5 sm:p-3 lg:p-4 font-sans selection:bg-[#F9BB00] selection:text-[#004175]">
-      <div className="flex-1 w-full max-w-[2560px] mx-auto bg-gray-50 rounded-2xl shadow-2xl overflow-hidden flex flex-col md:flex-row relative ring-1 ring-white/10">
+      <div className="flex-1 w-full max-w-[2560px] mx-auto bg-[#e8eff6] rounded-2xl shadow-2xl overflow-hidden flex flex-col md:flex-row relative ring-1 ring-white/10">
         <Sidebar />
 
         <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden relative">
           <div className="absolute top-0 left-1/4 w-96 h-96 bg-blue-600/5 rounded-full blur-3xl pointer-events-none" />
 
-          <header className="min-h-20 sm:min-h-24 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-4 sm:px-6 lg:px-8 py-3.5 sm:py-4 border-b border-gray-100 bg-white/50 backdrop-blur-md shrink-0 relative z-10">
-            <div>
-              <div className="flex items-center gap-2 mb-0.5 sm:mb-1">
-                <div className="w-2 h-2 rounded-full bg-[#F9BB00]" />
-                <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">Automation</span>
-              </div>
-              <h1 className="font-display text-xl sm:text-2xl lg:text-3xl font-black text-[#004175] tracking-tight">Daily Scheduler</h1>
+          <header className="min-h-[76px] sm:min-h-[80px] flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-4 sm:px-6 lg:px-8 py-3.5 border-b-2 border-[#004175]/15 bg-white shadow-xs shrink-0 relative z-10">
+            <div className="min-w-0">
+              <h1 className="font-display text-xl sm:text-2xl font-black text-[#004175] tracking-tight leading-tight truncate">Jadwal Siaran Harian</h1>
+              <p className="text-xs sm:text-sm text-gray-600 font-medium hidden sm:block truncate mt-0.5">Atur jadwal pemutaran otomatis harian, mingguan, dan musik penutup layanan</p>
             </div>
-            <div className="flex w-full sm:w-auto items-center gap-2 flex-wrap">
+            <div className="flex w-full sm:w-auto items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
               <button
                 onClick={handleExportSchedules}
                 disabled={schedules.length === 0}
-                className="flex items-center gap-1.5 px-3 py-2.5 bg-gray-100 text-gray-600 rounded-xl font-semibold text-sm hover:bg-gray-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Export semua jadwal siaran ke file JSON"
+                className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                title="Ekspor semua jadwal siaran ke berkas JSON"
               >
-                <Download className="w-4 h-4" /> Export
+                <Download className="w-4 h-4 shrink-0" /> Ekspor
               </button>
               <button
                 onClick={() => scheduleImportInputRef.current?.click()}
                 disabled={isImportingSchedules}
-                className="flex items-center gap-1.5 px-3 py-2.5 bg-gray-100 text-gray-600 rounded-xl font-semibold text-sm hover:bg-gray-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Import jadwal siaran dari file JSON"
+                className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                title="Impor jadwal siaran dari berkas JSON"
               >
-                <Upload className="w-4 h-4" /> {isImportingSchedules ? "Importing..." : "Import"}
+                <Upload className="w-4 h-4 shrink-0" /> {isImportingSchedules ? "Mengimpor..." : "Impor"}
               </button>
               <input
                 ref={scheduleImportInputRef}
@@ -2189,47 +2432,47 @@ export function SchedulerPage() {
               <button
                 onClick={openCreate}
                 disabled={announcements.length === 0}
-                className="flex flex-1 sm:flex-initial items-center justify-center gap-2 px-5 py-2.5 bg-[#004175] text-white rounded-xl font-semibold text-sm hover:bg-[#003159] transition-colors shadow-lg shadow-[#004175]/20 disabled:opacity-50"
+                className="flex flex-1 sm:flex-initial items-center justify-center gap-1.5 px-4 py-2 bg-[#004175] text-white rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-[#003159] transition-colors shadow-md shadow-[#004175]/20 disabled:opacity-50"
               >
-                <Plus className="w-4 h-4" /> Tambah Jadwal
+                <Plus className="w-4 h-4 shrink-0" /> Tambah Jadwal
               </button>
             </div>
           </header>
 
-          <div className="flex-1 overflow-y-auto p-3 sm:p-6 lg:p-8 relative z-10 styled-scrollbar">
-            <div className="max-w-4xl mx-auto space-y-6 sm:space-y-8">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-5 lg:p-6 relative z-10 styled-scrollbar">
+            <div className="w-full space-y-5 sm:space-y-6">
               {/* Stats */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
                 {[
                   { icon: Clock, label: "Total Jadwal", val: `${schedules.length}`, color: "blue" },
                   { icon: ListTodo, label: "Menunggu Hari Ini", val: `${waitingCount}`, color: "yellow" },
                   { icon: CheckCircle2, label: "Selesai Hari Ini", val: `${doneTodayCount}`, color: "green" },
                 ].map((stat, i) => (
-                  <div key={i} className="group bg-white p-4 sm:p-5 rounded-2xl sm:rounded-3xl border border-gray-100 shadow-sm hover:shadow-xl hover:-translate-y-0.5 transition-all duration-300 flex items-center gap-4">
-                    <div className={`p-3 sm:p-3.5 rounded-2xl transition-colors duration-300 shrink-0 ${stat.color === 'blue' ? 'bg-blue-50 text-[#004175]' : stat.color === 'yellow' ? 'bg-[#F9BB00]/15 text-[#9e7600]' : 'bg-green-50 text-green-600'}`}>
+                  <div key={i} className="group bg-white p-4 sm:p-5 rounded-2xl border-2 border-[#004175]/20 shadow-md shadow-[#004175]/8 hover:border-[#004175]/45 transition-all duration-300 flex items-center gap-4">
+                    <div className={`p-3 sm:p-3.5 rounded-2xl transition-colors duration-300 shrink-0 ${stat.color === 'blue' ? 'bg-blue-50 text-[#004175]' : stat.color === 'yellow' ? 'bg-[#F9BB00]/20 text-[#8a6600]' : 'bg-green-50 text-green-700'}`}>
                       <stat.icon className="w-5 h-5 sm:w-6 sm:h-6" />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-[10px] text-gray-400 font-black uppercase tracking-widest mb-0.5 truncate">{stat.label}</p>
-                      <p className="text-lg sm:text-xl font-black text-[#004175]">{stat.val}</p>
+                      <p className="text-xs text-gray-600 font-bold uppercase tracking-wide mb-0.5 truncate">{stat.label}</p>
+                      <p className="text-xl sm:text-2xl font-black text-[#004175]">{stat.val}</p>
                     </div>
                   </div>
                 ))}
               </div>
 
-              {/* Schedule List (Daftar Jadwal) — Berada di ATAS sesuai permintaan pengguna */}
-              <div className="bg-white rounded-[2rem] border border-gray-100 shadow-xl shadow-blue-900/5 overflow-hidden">
-                <div className="p-4 sm:p-8 border-b border-gray-100 bg-gradient-to-r from-gray-50 to-white flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              {/* Schedule List (Daftar Jadwal) */}
+              <div className="bg-white rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 overflow-hidden">
+                <div className="p-4 sm:p-6 border-b-2 border-[#004175]/15 bg-[#f3f7fb] flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-center gap-3">
                     <div className="w-1.5 h-6 bg-[#004175] rounded-full" />
-                    <h3 className="font-black text-[#004175] tracking-tight uppercase text-sm">Daftar Jadwal</h3>
+                    <h3 className="font-black text-[#004175] tracking-tight uppercase text-base">Daftar Jadwal</h3>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-300 px-3 py-1 rounded-full">
                     <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
-                    <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">Auto-Play Aktif</span>
+                    <span className="text-xs font-bold text-emerald-800">Pemutaran Otomatis Aktif</span>
                   </div>
                 </div>
-                <div className="divide-y divide-gray-50">
+                <div className="divide-y-2 divide-slate-200/80">
                   {loadingSchedules ? (
                     <div className="p-12 text-center text-gray-400 text-sm">Memuat jadwal...</div>
                   ) : sortedSchedules.length === 0 ? (
@@ -2310,7 +2553,7 @@ export function SchedulerPage() {
                               </div>
                             </div>
                           </div>
-                          <div className="flex items-center gap-2 self-end sm:self-auto opacity-100 xl:opacity-0 xl:group-hover:opacity-100 transition-opacity shrink-0">
+                          <div className="flex items-center gap-2 self-end sm:self-auto opacity-90 group-hover:opacity-100 transition-opacity shrink-0">
                             {/* Tombol Putar Sekarang */}
                             <button
                               onClick={() => handlePlayNow(schedule)}
@@ -2342,20 +2585,20 @@ export function SchedulerPage() {
               </div>
 
               {/* Log Pemutaran Hari Ini — Berada di BAWAH Daftar Jadwal */}
-              <div className="bg-white rounded-[2rem] border border-gray-100 shadow-sm overflow-hidden">
-                <div className="p-4 sm:p-6 border-b border-gray-100 bg-gradient-to-r from-emerald-50/40 via-white to-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="bg-white rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-emerald-600 shadow-md shadow-[#004175]/10 overflow-hidden">
+                <div className="p-4 sm:p-6 border-b-2 border-[#004175]/15 bg-[#f3f9f6] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <div className="p-2.5 rounded-2xl bg-emerald-50 text-emerald-600 border border-emerald-100/80">
+                    <div className="p-2.5 rounded-2xl bg-emerald-100 text-emerald-700 border border-emerald-300">
                       <History className="w-5 h-5" />
                     </div>
                     <div>
                       <div className="flex items-center gap-2">
-                        <h3 className="font-bold text-sm sm:text-base text-gray-900">Log Pemutaran Hari Ini</h3>
-                        <span className="text-[10px] font-black bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full">
+                        <h3 className="font-black text-sm sm:text-base text-[#004175]">Log Pemutaran Hari Ini</h3>
+                        <span className="text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 rounded-full">
                           {allTodayPlayed.length} Selesai
                         </span>
                       </div>
-                      <p className="text-[11px] text-gray-400 mt-0.5">
+                      <p className="text-xs text-gray-600 font-medium mt-0.5">
                         Rekam jejak pemutaran terjadwal hari ini. Otomatis dibersihkan setiap pergantian hari.
                       </p>
                     </div>
@@ -2364,14 +2607,14 @@ export function SchedulerPage() {
 
                 <div className="p-4 sm:p-6">
                   {allTodayPlayed.length === 0 ? (
-                    <div className="py-6 px-4 text-center rounded-2xl bg-gray-50/70 border border-dashed border-gray-200">
-                      <p className="text-xs font-semibold text-gray-500">Belum ada pengumuman terjadwal yang diputar hari ini.</p>
-                      <p className="text-[10px] text-gray-400 mt-1">
+                    <div className="py-6 px-4 text-center rounded-2xl bg-[#f4f7fb] border-2 border-dashed border-[#004175]/20">
+                      <p className="text-xs sm:text-sm font-bold text-gray-700">Belum ada pengumuman terjadwal yang diputar hari ini.</p>
+                      <p className="text-xs text-gray-600 mt-1">
                         Ketika jadwal terputar otomatis (atau melalui tombol Putar), riwayat dan jam putarnya akan langsung tercatat di sini.
                       </p>
                     </div>
                   ) : (
-                    <div className="divide-y divide-gray-50 max-h-60 overflow-y-auto styled-scrollbar">
+                    <div className="divide-y divide-slate-200 max-h-60 overflow-y-auto styled-scrollbar">
                       {allTodayPlayed.map((item) => (
                         <div key={item.id} className="py-3 flex items-center justify-between gap-3">
                           <div className="flex items-center gap-3 min-w-0">
@@ -2449,6 +2692,25 @@ export function SchedulerPage() {
               <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4 styled-scrollbar">
                 {/* Time Picker */}
                 <TimePicker value={formTime} onChange={setFormTime} />
+
+                {/* Same-minute conflict warning for other announcements */}
+                {sameTimeOtherSchedules.length > 0 && (
+                  <div className="rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-3 flex items-start gap-2.5 text-xs text-amber-900">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="font-bold text-amber-950">
+                        Potensi Tabrakan Jadwal pada Pukul {formTime} WIB
+                      </p>
+                      <p className="mt-0.5 leading-relaxed">
+                        Sudah ada {sameTimeOtherSchedules.length} jadwal lain di menit yang sama (
+                        {sameTimeOtherSchedules
+                          .map((s) => announcements.find((a) => a.id === s.announcementId)?.title || "Jadwal lain")
+                          .join(", ")}
+                        ). Disarankan memberi jeda minimal 2–3 menit agar siaran tidak bertumpuk.
+                      </p>
+                    </div>
+                  </div>
+                )}
 
                 {/* Announcement Select */}
                 <div>
@@ -2900,6 +3162,9 @@ export function SettingsPage() {
 
   const { toast } = useToast();
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [deeplConfigured, setDeeplConfigured] = useState<boolean | null>(null);
+  const [deeplTestResult, setDeeplTestResult] = useState<{ valid: boolean; message: string } | null>(null);
+  const [testingDeepl, setTestingDeepl] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<{ type: string; message: string; version?: string } | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [newFrom, setNewFrom] = useState("");
@@ -2976,6 +3241,11 @@ export function SettingsPage() {
       sampleBlobUrlRef.current = url;
       const audio = new Audio(url);
       audio.volume = volume / 100;
+      if (audioOutputId && typeof (audio as any).setSinkId === "function") {
+        try {
+          await (audio as any).setSinkId(audioOutputId);
+        } catch (_) { }
+      }
       sampleAudioRef.current = audio;
       setSampleLoadingKey(null);
       setSamplePlayingKey(key);
@@ -3019,11 +3289,23 @@ export function SettingsPage() {
   const addBellToLibrary = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 2 * 1024 * 1024) { alert("Ukuran file audio maksimal 2MB."); return; }
+    if (file.size > 2 * 1024 * 1024) {
+      toast({
+        title: "File Bell Terlalu Besar",
+        description: "Ukuran file audio bell maksimal adalah 2 MB.",
+        variant: "destructive",
+      });
+      e.target.value = "";
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (ev) => {
       const item: import("@/context/AppContext").BellItem = { id: crypto.randomUUID(), name: file.name, data: ev.target?.result as string };
       setBellLibrary([...bellLibrary, item]);
+      toast({
+        title: "Bell Ditambahkan",
+        description: `File "${file.name}" siap dipilih sebagai bell pembuka atau penutup.`,
+      });
     };
     reader.readAsDataURL(file);
     e.target.value = "";
@@ -3449,21 +3731,30 @@ export function SettingsPage() {
       // 5. Restore Announcements
       const currentAnns: any[] = [];
       if (Array.isArray(data.announcements)) {
-        const validAnns = data.announcements.filter((a: any) => a && typeof a.title === "string");
+        const validAnns = data.announcements.filter(
+          (a: any) => a && typeof a === "object" && typeof a.title === "string" && a.title.trim()
+        );
         if (mode === "replace") {
-          for (const existing of announcements) {
-            await deleteAnnouncement.mutateAsync(existing.id);
+          // Only replace existing templates if backup intentionally has valid entries or is explicitly empty
+          if (data.announcements.length > 0 && validAnns.length === 0) {
+            throw new Error("Daftar template di file backup tidak valid; data lama tetap dipertahankan.");
           }
+          const createdReplacement: any[] = [];
           for (const item of validAnns) {
             const created = await createAnnouncement.mutateAsync({
               title: item.title.trim(),
-              contentId: item.contentId || "",
-              contentEn: item.contentEn || "",
-              voice: item.voice || "Pria/Pria",
+              contentId: typeof item.contentId === "string" ? item.contentId : "",
+              contentEn: typeof item.contentEn === "string" ? item.contentEn : "",
+              voice: typeof item.voice === "string" && item.voice.trim() ? item.voice : "Pria/Pria",
               isFavorite: Boolean(item.isFavorite),
             });
-            currentAnns.push(created);
+            createdReplacement.push(created);
           }
+          // Delete old announcements only AFTER all new ones were successfully created
+          for (const existing of announcements) {
+            await deleteAnnouncement.mutateAsync(existing.id);
+          }
+          currentAnns.push(...createdReplacement);
         } else {
           currentAnns.push(...announcements);
           for (const item of validAnns) {
@@ -3505,6 +3796,7 @@ export function SettingsPage() {
         const existingSchedulesList = mode === "replace" ? [] : [...schedules];
 
         for (const item of data.schedules) {
+          if (!item || typeof item !== "object") continue;
           let resolvedAnn = null;
           const snap = item.announcementSnapshot;
           if (snap && typeof snap.title === "string") {
@@ -3524,9 +3816,6 @@ export function SettingsPage() {
           }
           if (!resolvedAnn && typeof item.announcementId === "number") {
             resolvedAnn = currentAnns.find((a) => a.id === item.announcementId) || null;
-          }
-          if (!resolvedAnn && currentAnns.length > 0) {
-            resolvedAnn = currentAnns[0];
           }
           if (!resolvedAnn) continue;
 
@@ -3637,7 +3926,7 @@ export function SettingsPage() {
     setActivePreviewKey(null);
   };
 
-  const previewBell = (id: string | null, defaultUrl: string, key: string) => {
+  const previewBell = async (id: string | null, defaultUrl: string, key: string) => {
     if (activePreviewKey === key && previewAudioRef.current && !previewAudioRef.current.paused) {
       stopBellPreview();
       stopSampleAudio();
@@ -3650,6 +3939,11 @@ export function SettingsPage() {
     const src = id ? (bellLibrary.find(b => b.id === id)?.data ?? defaultUrl) : defaultUrl;
     const audio = new Audio(src);
     audio.volume = volume / 100;
+    if (audioOutputId && typeof (audio as any).setSinkId === "function") {
+      try {
+        await (audio as any).setSinkId(audioOutputId);
+      } catch (_) { }
+    }
     previewAudioRef.current = audio;
     setActivePreviewKey(key);
     audio.onended = () => {
@@ -3666,6 +3960,53 @@ export function SettingsPage() {
       }
     });
   };
+
+  // Load DeepL configuration status from backend
+  useEffect(() => {
+    fetch("/api/translate/config")
+      .then((res) => res.json())
+      .then((data) => {
+        if (typeof data?.deeplConfigured === "boolean") {
+          setDeeplConfigured(data.deeplConfigured);
+        }
+      })
+      .catch(() => {
+        setDeeplConfigured(false);
+      });
+  }, []);
+
+  const handleTestDeepl = async () => {
+    setTestingDeepl(true);
+    setDeeplTestResult(null);
+    try {
+      const res = await fetch("/api/translate/test-deepl", { method: "POST" });
+      const data = await res.json();
+      setDeeplTestResult({
+        valid: Boolean(data?.valid),
+        message: data?.message || "Tidak ada respons dari DeepL.",
+      });
+      if (typeof data?.valid === "boolean") {
+        setDeeplConfigured(data.valid || Boolean(deeplConfigured));
+      }
+    } catch (err: any) {
+      setDeeplTestResult({
+        valid: false,
+        message: err?.message || "Gagal menghubungi layanan DeepL. Periksa koneksi internet.",
+      });
+    } finally {
+      setTestingDeepl(false);
+    }
+  };
+
+  // Close Full Backup Restore modal with Escape
+  useEffect(() => {
+    if (!fullBackupPending || isRestoringBackup) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFullBackupPending(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [fullBackupPending, isRestoringBackup]);
 
   // Update status listener
   useEffect(() => {
@@ -3703,99 +4044,100 @@ export function SettingsPage() {
 
   return (
     <div className="h-full w-full bg-neutral-900 flex p-1.5 sm:p-3 lg:p-4 font-sans selection:bg-[#F9BB00] selection:text-[#004175]">
-      <div className="flex-1 w-full max-w-[2560px] mx-auto bg-gray-50 rounded-2xl shadow-2xl overflow-hidden flex flex-col md:flex-row relative ring-1 ring-white/10">
+      <div className="flex-1 w-full max-w-[2560px] mx-auto bg-[#e8eff6] rounded-2xl shadow-2xl overflow-hidden flex flex-col md:flex-row relative ring-1 ring-white/10">
         <Sidebar />
 
         <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden relative">
           <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_120%,rgba(0,65,117,0.05),transparent)] pointer-events-none" />
 
-          <header className="min-h-20 sm:min-h-24 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-4 sm:px-6 lg:px-8 py-3.5 sm:py-4 border-b border-gray-100 bg-white/50 backdrop-blur-md shrink-0 relative z-10">
-            <div>
-              <div className="flex items-center gap-2 mb-0.5 sm:mb-1">
-                <div className="w-2 h-2 rounded-full bg-gray-400" />
-                <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">Audio &amp; System Config</span>
-              </div>
-              <h1 className="font-display text-xl sm:text-2xl lg:text-3xl font-black text-[#004175] tracking-tight">Pengaturan Suara</h1>
-              <p className="text-xs text-gray-500 font-medium hidden sm:block">Konfigurasi suara, perangkat output audio, dan pencadangan sistem</p>
+          <header className="min-h-[76px] sm:min-h-[80px] flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-4 sm:px-6 lg:px-8 py-3.5 border-b-2 border-[#004175]/15 bg-white shadow-xs shrink-0 relative z-10">
+            <div className="min-w-0">
+              <h1 className="font-display text-xl sm:text-2xl font-black text-[#004175] tracking-tight leading-tight truncate">Pengaturan Aplikasi</h1>
+              <p className="text-xs sm:text-sm text-gray-600 font-medium hidden sm:block truncate mt-0.5">Atur speaker, suara pembaca, bel, pelafalan singkatan, terjemahan, dan cadangan data</p>
             </div>
           </header>
 
-          <div className="flex-1 overflow-y-auto p-3 sm:p-6 lg:p-8 relative z-10 styled-scrollbar">
-            <div className="max-w-4xl mx-auto space-y-6 sm:space-y-8">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-5 lg:p-6 relative z-10 styled-scrollbar">
+            <div className="w-full space-y-5">
 
-              {/* 0. KARTU BACKUP & RESTORE KESELURUHAN SISTEM (ALL-IN-ONE) */}
-              <div className="bg-white p-5 sm:p-6 rounded-[1.5rem] border border-gray-100 shadow-sm space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
-                      <FileCheck2 className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h3 className="font-black text-[#004175] text-base sm:text-lg uppercase tracking-tight">Backup &amp; Restore Keseluruhan (All-in-One)</h3>
-                      <p className="text-[11px] text-gray-400 font-medium">
-                        Simpan atau pulihkan seluruh data aplikasi (Pengaturan, Naskah, Jadwal, Musik, Bell, &amp; Aturan Ejaan) dalam satu file
-                      </p>
-                    </div>
+              {/* PERANGKAT & VOLUME AUDIO (PALING SERING DIPAKAI) */}
+              <div id="set-audio" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-5">
+                <div className="flex items-center gap-3.5">
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
+                    <Speaker className="w-5 h-5" />
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={handleExportAllSystem}
-                      className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2 bg-blue-50 text-[#004175] border border-blue-200/70 rounded-xl font-bold text-xs hover:bg-blue-100 transition-colors"
-                    >
-                      <Download className="w-3.5 h-3.5" /> Export Keseluruhan
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fullBackupImportInputRef.current?.click()}
-                      disabled={isRestoringBackup}
-                      className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#004175] text-white rounded-xl font-bold text-xs hover:bg-[#003159] shadow-sm transition-colors disabled:opacity-50"
-                    >
-                      <Upload className="w-3.5 h-3.5" /> {isRestoringBackup ? "Memulihkan..." : "Import Keseluruhan"}
-                    </button>
-                    <input
-                      ref={fullBackupImportInputRef}
-                      type="file"
-                      accept=".json"
-                      className="hidden"
-                      onChange={handleImportAllSystemSelect}
-                    />
+                  <div>
+                    <h3 className="font-black text-[#004175] text-base sm:text-lg tracking-tight">Speaker &amp; Volume Audio</h3>
+                    <p className="text-xs sm:text-sm text-gray-600 font-medium">Pilih perangkat pengeras suara ruang layanan dan atur kenyaringan suara</p>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
-                  {[
-                    { label: "Template Naskah", val: `${announcements.length} item` },
-                    { label: "Jadwal Siaran", val: `${schedules.length} jadwal` },
-                    { label: "Musik Penutup", val: `${musicTracks.length} lagu` },
-                    { label: "File Bell Kustom", val: `${bellLibrary.length} file` },
-                    { label: "Aturan Ejaan", val: `${customSpellingRules.length} aturan` },
-                  ].map((item, idx) => (
-                    <div key={idx} className="p-2.5 rounded-xl bg-gray-50 border border-gray-100">
-                      <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wider truncate">{item.label}</p>
-                      <p className="text-xs font-black text-[#004175] mt-0.5">{item.val}</p>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-1">
+                  {/* Pilihan Speaker */}
+                  <div className="space-y-2 bg-[#f3f7fb] p-4 rounded-2xl border-2 border-[#004175]/15">
+                    <label className="text-xs text-[#004175] font-extrabold uppercase tracking-wide block">Perangkat Keluaran (Speaker)</label>
+                    <select
+                      value={audioOutputId}
+                      onChange={e => setAudioOutputId(e.target.value)}
+                      aria-label="Pilih perangkat keluaran audio"
+                      className="w-full px-4 py-3 rounded-xl bg-white border-2 border-gray-300 text-[#004175] font-bold text-sm focus:outline-none focus:border-[#004175] focus:ring-4 focus:ring-[#004175]/15 cursor-pointer transition-all"
+                    >
+                      <option value="">Bawaan — Speaker Utama Komputer</option>
+                      {devices.filter(d => d.deviceId !== "default" && d.deviceId !== "").map(d => (
+                        <option key={d.deviceId} value={d.deviceId}>
+                          {d.label || `Speaker (${d.deviceId.slice(0, 8)})`}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-xs text-gray-600">Berlaku untuk siaran utama, musik penutup, serta pratinjau bel dan suara.</p>
+                  </div>
+
+                  {/* Pengatur Volume */}
+                  <div className="space-y-2.5 bg-[#f3f7fb] p-4 rounded-2xl border-2 border-[#004175]/15">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs text-[#004175] font-extrabold uppercase tracking-wide">Tingkat Volume Siaran</label>
+                      <div className="bg-[#004175] text-[#F9BB00] text-sm font-black px-3 py-1 rounded-lg text-center shadow-sm">
+                        {volume}%
+                      </div>
                     </div>
-                  ))}
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={volume}
+                      onChange={e => setVolume(parseInt(e.target.value))}
+                      aria-label="Tingkat volume"
+                      className="w-full h-2.5 rounded-full cursor-pointer accent-[#004175] bg-gray-300 mt-2"
+                    />
+                    <div className="flex justify-between text-xs text-gray-600 font-bold">
+                      <span>0%</span>
+                      <span>25%</span>
+                      <span>50%</span>
+                      <span>75%</span>
+                      <span>100%</span>
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              {/* 1. KARTU MESIN SUARA (TTS ENGINE) */}
-              <div className="bg-white p-5 rounded-[1.5rem] border border-gray-100 shadow-sm space-y-4">
+              {/* 2. SUARA PEMBACA (MESIN TTS) */}
+              <div id="set-tts" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
-                      <Mic className="w-4 h-4" />
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
+                      <Mic className="w-5 h-5" />
                     </div>
                     <div>
-                      <h3 className="font-black text-[#004175] text-base sm:text-lg uppercase tracking-tight">Mesin & Karakter Suara (TTS)</h3>
-                      <p className="text-[11px] text-gray-400 font-medium">Pilih model sintesis suara, karakter penyiar, dan tempo bicara</p>
+                      <h3 className="font-black text-[#004175] text-base sm:text-lg tracking-tight">Suara Pembaca (TTS)</h3>
+                      <p className="text-xs sm:text-sm text-gray-600 font-medium">Pilih suara daring (internet) atau suara lokal tanpa internet (Supertonic 3)</p>
                     </div>
                   </div>
 
                   {/* Segmented Selector Model TTS */}
-                  <div className="grid grid-cols-2 bg-gray-100 p-1 rounded-xl border border-gray-200/80 shrink-0 sm:w-72">
+                  <div className="grid grid-cols-2 bg-gray-100 p-1 rounded-xl border border-gray-300 shrink-0 sm:w-80">
                     {[
-                      { value: 'edge', label: 'Edge TTS', sub: 'Cloud Neural' },
-                      { value: 'supertonic', label: 'Supertonic 3', sub: 'Lokal / Offline' },
+                      { value: 'edge', label: 'Edge TTS', sub: 'Daring · Suara Natural' },
+                      { value: 'supertonic', label: 'Supertonic 3', sub: 'Lokal · Tanpa Internet' },
                     ].map(eng => {
                       const active = ttsEngine === eng.value;
                       return (
@@ -3803,15 +4145,15 @@ export function SettingsPage() {
                           key={eng.value}
                           type="button"
                           onClick={() => setTtsEngine(eng.value)}
-                          className={`relative px-3 py-1.5 rounded-lg text-left transition-all flex items-center justify-between gap-1.5 ${
+                          className={`relative px-3 py-2 rounded-lg text-left transition-all flex items-center justify-between gap-1.5 ${
                             active
                               ? 'bg-[#004175] text-white shadow-sm'
-                              : 'text-gray-600 hover:text-gray-900'
+                              : 'text-gray-700 hover:text-[#004175] hover:bg-white/70'
                           }`}
                         >
                           <div className="min-w-0">
-                            <p className="text-xs font-extrabold leading-tight truncate">{eng.label}</p>
-                            <p className={`text-[9px] leading-tight truncate ${active ? 'text-blue-200' : 'text-gray-400'}`}>{eng.sub}</p>
+                            <p className="text-xs sm:text-sm font-extrabold leading-tight truncate">{eng.label}</p>
+                            <p className={`text-[11px] leading-tight truncate mt-0.5 ${active ? 'text-[#F9BB00] font-semibold' : 'text-gray-600'}`}>{eng.sub}</p>
                           </div>
                           {active && <span className="w-2 h-2 rounded-full bg-[#F9BB00] shrink-0" />}
                         </button>
@@ -3821,15 +4163,21 @@ export function SettingsPage() {
                 </div>
 
                 {ttsEngine === 'edge' ? (
-                  <div className="bg-blue-50/60 border border-blue-100 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3">
-                    <p className="text-[11px] text-[#004175]">
-                      <strong>Edge TTS (Cloud)</strong> aktif — menggunakan suara neural Microsoft (Ardi/Emma Multilingual untuk ID, Andrew/Ava untuk EN). Membutuhkan koneksi internet.
+                  <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3">
+                    <p className="text-xs sm:text-sm text-[#004175] leading-relaxed">
+                      <strong>Edge TTS (Daring)</strong> sedang aktif — menghasilkan suara neural yang jernih dan natural untuk bahasa Indonesia dan Inggris. Jika koneksi terganggu, <strong>seluruh siaran</strong> dialihkan utuh ke mesin lokal <strong>Supertonic 3</strong> agar karakter suara tetap konsisten.
                     </p>
                   </div>
                 ) : (
-                  <div className="space-y-3 pt-1 animate-in fade-in duration-200">
-                    {/* Karakter Suara Pria & Wanita (2 Kolom Kompak) */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="space-y-4 pt-1 animate-in fade-in duration-200">
+                    <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3">
+                      <p className="text-xs sm:text-sm text-[#004175] leading-relaxed">
+                        <strong>Supertonic 3 (Lokal / Luring)</strong> sedang aktif — bekerja langsung di komputer ini tanpa membutuhkan koneksi internet. Pilih karakter suara dan klik <strong>Tes ID / Tes EN</strong> untuk mendengarkan contohnya.
+                      </p>
+                    </div>
+
+                    {/* Karakter Suara Pria & Wanita */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       {([
                         {
                           title: "Suara Pria",
@@ -3837,9 +4185,9 @@ export function SettingsPage() {
                           onSelect: setSupertonicVoiceMale,
                           options: [
                             { id: "M1", desc: "Tegas & resmi" },
-                            { id: "M2", desc: "Rileks & alami" },
-                            { id: "M3", desc: "Tenang & dalam" },
-                            { id: "M4", desc: "Dinamis & tegas" },
+                            { id: "M2", desc: "Santai & alami" },
+                            { id: "M3", desc: "Tenang & berat" },
+                            { id: "M4", desc: "Jelas & tegas" },
                             { id: "M5", desc: "Lembut & ramah" },
                           ],
                         },
@@ -3849,10 +4197,10 @@ export function SettingsPage() {
                           onSelect: setSupertonicVoiceFemale,
                           options: [
                             { id: "F1", desc: "Jernih & resmi" },
-                            { id: "F2", desc: "Ekspresif & luwes" },
+                            { id: "F2", desc: "Luwes & ramah" },
                             { id: "F3", desc: "Tenang & santai" },
-                            { id: "F4", desc: "Artikulasi terang" },
-                            { id: "F5", desc: "Timbre berwibawa" },
+                            { id: "F4", desc: "Jelas & terang" },
+                            { id: "F5", desc: "Tegas & wibawa" },
                           ],
                         },
                       ]).map((group) => {
@@ -3860,18 +4208,16 @@ export function SettingsPage() {
                         const idKey = `${activeItem.id}-id`;
                         const enKey = `${activeItem.id}-en`;
                         return (
-                          <div key={group.title} className="p-3.5 rounded-xl border border-gray-200 bg-gray-50/60 space-y-2.5">
-                            <div className="flex items-center justify-between gap-2">
+                          <div key={group.title} className="p-4 rounded-2xl border border-gray-300/80 bg-gray-50/80 space-y-3">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
                               <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-xs font-extrabold text-[#004175]">{group.title}</span>
-                                  <span className="text-[10px] font-bold text-gray-500 truncate">
-                                    · {activeItem.id} ({activeItem.desc})
-                                  </span>
-                                </div>
+                                <p className="text-sm font-extrabold text-[#004175]">{group.title}</p>
+                                <p className="text-xs font-semibold text-gray-600">
+                                  Terpilih: <span className="text-[#004175] font-bold">{activeItem.id}</span> — {activeItem.desc}
+                                </p>
                               </div>
-                              {/* Tombol Tes Sampel untuk suara yang sedang dipilih */}
-                              <div className="flex items-center gap-1 shrink-0">
+                              {/* Tombol Tes Sampel */}
+                              <div className="flex items-center gap-1.5 shrink-0">
                                 {(['id', 'en'] as const).map((lng) => {
                                   const key = lng === 'id' ? idKey : enKey;
                                   const isLoading = sampleLoadingKey === key;
@@ -3882,19 +4228,19 @@ export function SettingsPage() {
                                       type="button"
                                       disabled={sampleLoadingKey !== null && !isLoading}
                                       onClick={() => playSupertonicSample(activeItem.id, lng)}
-                                      className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 disabled:opacity-50 transition-all ${
+                                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1 disabled:opacity-50 transition-all ${
                                         isPlaying
-                                          ? 'bg-red-50 text-red-600 border-red-200 hover:bg-red-100'
-                                          : 'bg-white text-[#004175] border-gray-200 hover:bg-blue-50 hover:border-blue-200'
+                                          ? 'bg-red-50 text-red-700 border-red-300 hover:bg-red-100'
+                                          : 'bg-white text-[#004175] border-gray-300 hover:bg-blue-50 hover:border-[#004175]'
                                       }`}
-                                      title={`Tes suara ${activeItem.id} (${lng.toUpperCase()})`}
+                                      title={`Dengarkan contoh suara ${activeItem.id} (${lng.toUpperCase()})`}
                                     >
                                       {isLoading ? (
-                                        <RefreshCw className="w-2.5 h-2.5 animate-spin text-[#004175]" />
+                                        <RefreshCw className="w-3 h-3 animate-spin text-[#004175]" />
                                       ) : isPlaying ? (
-                                        <Square className="w-2.5 h-2.5 fill-red-500 text-red-500" />
+                                        <Square className="w-3 h-3 fill-red-600 text-red-600" />
                                       ) : (
-                                        <Play className="w-2.5 h-2.5 fill-[#004175] text-[#004175]" />
+                                        <Play className="w-3 h-3 fill-[#004175] text-[#004175]" />
                                       )}
                                       Tes {lng.toUpperCase()}
                                     </button>
@@ -3912,10 +4258,10 @@ export function SettingsPage() {
                                     key={opt.id}
                                     type="button"
                                     onClick={() => group.onSelect(opt.id)}
-                                    className={`py-1.5 px-1 rounded-lg border text-center transition-all ${
+                                    className={`py-2 px-1 rounded-xl border text-center transition-all ${
                                       isSelected
-                                        ? 'border-[#004175] bg-[#004175] text-white shadow-xs'
-                                        : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50'
+                                        ? 'border-[#004175] bg-[#004175] text-white shadow-sm'
+                                        : 'border-gray-300 bg-white text-gray-800 hover:border-[#004175] hover:bg-blue-50/40'
                                     }`}
                                     title={`${opt.id}: ${opt.desc}`}
                                   >
@@ -3923,7 +4269,7 @@ export function SettingsPage() {
                                       {opt.id}
                                       {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-[#F9BB00]" />}
                                     </div>
-                                    <div className={`text-[9px] leading-tight truncate mt-0.5 ${isSelected ? 'text-blue-100' : 'text-gray-400'}`}>
+                                    <div className={`text-[10px] font-semibold leading-tight truncate mt-0.5 ${isSelected ? 'text-blue-100' : 'text-gray-600'}`}>
                                       {opt.desc.split(' ')[0]}
                                     </div>
                                   </button>
@@ -3935,21 +4281,21 @@ export function SettingsPage() {
                       })}
                     </div>
 
-                    {/* Baris Kecepatan Bicara (ID & EN dalam 1 kotak kompak) */}
-                    <div className="p-3.5 rounded-xl border border-gray-200 bg-gray-50/60">
-                      <div className="flex items-center justify-between gap-2 mb-2.5">
-                        <div className="flex items-center gap-1.5">
-                          <SlidersHorizontal className="w-3.5 h-3.5 text-[#004175]" />
-                          <span className="text-xs font-extrabold text-[#004175]">Kecepatan Bicara</span>
-                          <span className="text-[10px] text-gray-400 hidden sm:inline">· Geser ke kiri untuk memperlambat tempo</span>
+                    {/* Baris Kecepatan Bicara */}
+                    <div className="p-4 rounded-2xl border border-gray-300/80 bg-gray-50/80 space-y-3">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <SlidersHorizontal className="w-4 h-4 text-[#004175]" />
+                          <span className="text-sm font-extrabold text-[#004175]">Kecepatan Bicara</span>
+                          <span className="text-xs text-gray-600 hidden sm:inline">· Geser ke kiri untuk lebih pelan</span>
                         </div>
                         {(supertonicSpeedId !== 1 || supertonicSpeedEn !== 1) && (
                           <button
                             type="button"
                             onClick={() => { setSupertonicSpeedId(1); setSupertonicSpeedEn(1); }}
-                            className="text-[10px] font-bold text-[#004175] hover:underline"
+                            className="text-xs font-bold text-[#004175] bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-lg hover:bg-blue-100"
                           >
-                            Reset (1.0×)
+                            Kembalikan Normal (1.0×)
                           </button>
                         )}
                       </div>
@@ -3961,11 +4307,11 @@ export function SettingsPage() {
                         ]).map(({ lang, label, value, set }) => {
                           const desc = value <= 0.8 ? "Lambat" : value < 0.95 ? "Agak lambat" : value <= 1.05 ? "Normal" : value <= 1.15 ? "Agak cepat" : "Cepat";
                           return (
-                            <div key={lang} className="flex items-center gap-2.5 bg-white px-3 py-2 rounded-lg border border-gray-200/80">
-                              <span className="text-[9px] font-black text-white bg-[#004175] px-1.5 py-0.5 rounded uppercase shrink-0">
+                            <div key={lang} className="flex items-center gap-2.5 bg-white px-3.5 py-2.5 rounded-xl border border-gray-300/80">
+                              <span className="text-[10px] font-black text-white bg-[#004175] px-2 py-0.5 rounded uppercase shrink-0">
                                 {lang}
                               </span>
-                              <span className="text-[11px] font-bold text-gray-700 w-16 shrink-0">{label}</span>
+                              <span className="text-xs font-bold text-gray-800 w-16 shrink-0">{label}</span>
                               <input
                                 type="range"
                                 min={0.7}
@@ -3974,10 +4320,10 @@ export function SettingsPage() {
                                 value={value}
                                 onChange={(e) => set(parseFloat(e.target.value))}
                                 aria-label={`Kecepatan bicara ${label}`}
-                                className="flex-1 min-w-0 accent-[#004175] cursor-pointer h-1.5"
+                                className="flex-1 min-w-0 accent-[#004175] cursor-pointer h-2"
                               />
-                              <span className="text-[10px] font-mono font-bold text-[#004175] w-24 text-right shrink-0">
-                                {value.toFixed(2)}× <span className="font-sans font-semibold text-gray-400">({desc})</span>
+                              <span className="text-xs font-mono font-bold text-[#004175] w-28 text-right shrink-0">
+                                {value.toFixed(2)}× <span className="font-sans font-semibold text-gray-600">({desc})</span>
                               </span>
                             </div>
                           );
@@ -3988,135 +4334,16 @@ export function SettingsPage() {
                 )}
               </div>
 
-              {/* 2. KARTU MESIN PENERJEMAH (TRANSLATION ENGINE) */}
-              <div className="bg-white p-6 rounded-[1.5rem] border border-gray-100 shadow-sm space-y-5">
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
-                    <Languages className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="font-black text-[#004175] text-lg uppercase tracking-tight">Mesin Penerjemah (Translation Engine)</h3>
-                    <p className="text-[11px] text-gray-400 font-medium">Pilih mesin untuk fitur Auto-Translate bahasa Indonesia ke Inggris</p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  {[
-                    { value: 'google', label: 'Google Translate', desc: 'Bawaan gratis, cepat, tanpa API Key', badge: 'Gratis / Bawaan' },
-                    { value: 'deepl', label: 'DeepL Translate', desc: 'Akurasi terjemahan sangat natural & kontekstual', badge: 'DeepL API' },
-                  ].map(eng => (
-                    <button
-                      key={eng.value}
-                      onClick={() => setTranslationEngine(eng.value as 'google' | 'deepl')}
-                      className={`relative p-4 rounded-xl border-2 transition-all duration-300 text-left ${
-                        translationEngine === eng.value
-                          ? 'border-[#004175] bg-[#004175]/5 shadow-md shadow-[#004175]/10'
-                          : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2 mb-1">
-                        <p className={`text-sm font-bold ${translationEngine === eng.value ? 'text-[#004175]' : 'text-gray-700'}`}>{eng.label}</p>
-                        <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider ${
-                          translationEngine === eng.value
-                            ? 'bg-[#004175] text-white'
-                            : 'bg-gray-100 text-gray-500'
-                        }`}>{eng.badge}</span>
-                      </div>
-                      <p className="text-[10px] text-gray-400">{eng.desc}</p>
-                      {translationEngine === eng.value && (
-                        <div className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-[#F9BB00] shadow-[0_0_6px_rgba(249,187,0,0.8)]" />
-                      )}
-                    </button>
-                  ))}
-                </div>
-
-                {translationEngine === 'google' && (
-                  <div className="bg-blue-50/70 border border-blue-100 rounded-xl p-3.5">
-                    <p className="text-[11px] text-[#004175] leading-relaxed">
-                      <span className="font-bold">Info:</span> Google Translate aktif secara langsung tanpa memerlukan API key. Dilengkapi proteksi frasa institusi UGM dan nama ruangan agar tidak salah diterjemahkan.
-                    </p>
-                  </div>
-                )}
-
-                {translationEngine === 'deepl' && (
-                  <div className="bg-emerald-50/70 border border-emerald-100 rounded-xl p-3.5">
-                    <p className="text-[11px] text-emerald-800 leading-relaxed">
-                      <span className="font-bold">DeepL aktif.</span> API key sudah dikonfigurasi oleh administrator sistem. Terjemahan akan menggunakan DeepL dengan akurasi tinggi. Jika kuota habis, sistem otomatis fallback ke Google Translate.
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              {/* 2. KARTU OUTPUT AUDIO & VOLUME (GABUNGAN SATU FITUR) */}
-              <div className="bg-white p-6 rounded-[1.5rem] border border-gray-100 shadow-sm space-y-6">
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
-                    <Speaker className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="font-black text-[#004175] text-lg uppercase tracking-tight">Perangkat &amp; Volume Audio</h3>
-                    <p className="text-[11px] text-gray-400 font-medium">Pilih speaker output dan tingkat kenyaringan suara</p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-1">
-                  {/* Pilihan Speaker */}
-                  <div className="space-y-2">
-                    <label className="text-xs text-gray-400 font-bold uppercase tracking-widest block">Speaker Output</label>
-                    <select
-                      value={audioOutputId}
-                      onChange={e => setAudioOutputId(e.target.value)}
-                      aria-label="Select audio output device"
-                      className="w-full px-4 py-3 rounded-xl bg-gray-50 border-2 border-gray-200 text-[#004175] font-semibold text-sm focus:outline-none focus:border-[#004175] focus:ring-4 focus:ring-[#004175]/10 cursor-pointer transition-all"
-                    >
-                      <option value="">Default — System Output</option>
-                      {devices.filter(d => d.deviceId !== "default" && d.deviceId !== "").map(d => (
-                        <option key={d.deviceId} value={d.deviceId}>
-                          {d.label || `Speaker (${d.deviceId.slice(0, 8)})`}
-                        </option>
-                      ))}
-                    </select>
-                    <p className="text-[10px] text-gray-400">Pilih speaker/headphone target untuk output siaran.</p>
-                  </div>
-
-                  {/* Pengatur Volume */}
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs text-gray-400 font-bold uppercase tracking-widest">Tingkat Volume</label>
-                      <div className="bg-[#004175] text-[#F9BB00] text-xs font-black px-2.5 py-0.5 rounded-lg text-center shadow-sm">
-                        {volume}%
-                      </div>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      value={volume}
-                      onChange={e => setVolume(parseInt(e.target.value))}
-                      aria-label="Volume"
-                      className="w-full h-2 rounded-full cursor-pointer accent-[#004175] bg-gray-200 mt-2"
-                    />
-                    <div className="flex justify-between text-[10px] text-gray-400 font-bold">
-                      <span>0%</span>
-                      <span>25%</span>
-                      <span>50%</span>
-                      <span>75%</span>
-                      <span>100%</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* 3. KARTU BELL & JINGLE PENGUMUMAN (GABUNGAN SATU FITUR) */}
-              <div className="bg-white p-5 sm:p-6 rounded-[1.5rem] border border-gray-100 shadow-sm space-y-6">
+              {/* 3. BEL PEMBUKA & PENUTUP */}
+              <div id="set-bell" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-5">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
-                      <Bell className="w-4 h-4" />
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
+                      <Bell className="w-5 h-5" />
                     </div>
                     <div>
-                      <h3 className="font-black text-[#004175] text-base sm:text-lg uppercase tracking-tight">Bell &amp; Jingle Pengumuman</h3>
-                      <p className="text-[11px] text-gray-400 font-medium">Atur nada pembuka dan penutup pengumuman</p>
+                      <h3 className="font-black text-[#004175] text-base sm:text-lg tracking-tight">Bel Pembuka &amp; Penutup</h3>
+                      <p className="text-xs sm:text-sm text-gray-600 font-medium">Pilih nada penanda yang berbunyi sebelum dan sesudah pengumuman</p>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -4124,18 +4351,18 @@ export function SettingsPage() {
                       type="button"
                       onClick={handleExportBells}
                       disabled={bellLibrary.length === 0}
-                      className="flex items-center gap-1.5 px-3 py-2 bg-gray-100 text-gray-600 rounded-xl font-bold text-xs hover:bg-gray-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                      title="Export koleksi file bell kustom ke JSON"
+                      className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs hover:bg-gray-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                      title="Ekspor koleksi bel kustom ke berkas JSON"
                     >
-                      <Download className="w-3.5 h-3.5" /> Export
+                      <Download className="w-3.5 h-3.5" /> Ekspor
                     </button>
                     <button
                       type="button"
                       onClick={() => bellImportInputRef.current?.click()}
-                      className="flex items-center gap-1.5 px-3 py-2 bg-gray-100 text-gray-600 rounded-xl font-bold text-xs hover:bg-gray-200 transition-colors"
-                      title="Import file bell kustom dari JSON"
+                      className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs hover:bg-gray-100 transition-colors"
+                      title="Impor bel kustom dari berkas JSON"
                     >
-                      <Upload className="w-3.5 h-3.5" /> Import
+                      <Upload className="w-3.5 h-3.5" /> Impor
                     </button>
                     <input
                       ref={bellImportInputRef}
@@ -4145,124 +4372,124 @@ export function SettingsPage() {
                       onChange={handleImportBells}
                     />
                     <label className="flex flex-1 sm:flex-initial items-center justify-center gap-1.5 px-3.5 py-2 bg-[#004175] text-white rounded-xl font-bold text-xs cursor-pointer hover:bg-[#003159] shadow-sm transition-colors shrink-0">
-                      <Plus className="w-3.5 h-3.5" /> Upload File Bell
+                      <Plus className="w-3.5 h-3.5" /> Unggah Bel
                       <input type="file" accept="audio/*" className="hidden" onChange={addBellToLibrary} />
                     </label>
                   </div>
                 </div>
 
-                {/* Dua Kolom: Bell Pembuka & Bell Penutup */}
+                {/* Dua Kolom: Bel Pembuka & Bel Penutup */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-                  {/* Bell Pembuka */}
-                  <div className="bg-gray-50/70 border border-gray-200/80 rounded-2xl p-4 space-y-3">
-                    <div className="flex items-center justify-between">
+                  {/* Bel Pembuka */}
+                  <div className="bg-[#f3f7fb] border-2 border-[#004175]/15 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="text-base">🔔</span>
+                        <span className="text-lg">🔔</span>
                         <div>
-                          <p className="text-xs font-black text-[#004175] uppercase tracking-wider">Bell Pembuka</p>
-                          <p className="text-[10px] text-gray-400">Diputar sebelum teks pengumuman</p>
+                          <p className="text-xs sm:text-sm font-black text-[#004175]">Bel Pembuka</p>
+                          <p className="text-xs text-gray-600">Berbunyi sebelum pengumuman dimulai</p>
                         </div>
                       </div>
                       <button
                         onClick={() => previewBell(activeBellOpeningId, '/Opening.mp3', `opening:${activeBellOpeningId ?? 'default'}`)}
-                        className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold border shadow-sm transition-colors ${
+                        className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold border shadow-xs transition-colors shrink-0 ${
                           activePreviewKey === `opening:${activeBellOpeningId ?? 'default'}`
-                            ? 'bg-red-50 text-red-600 border-red-200 hover:bg-red-100'
-                            : 'bg-blue-50 text-[#004175] border-blue-200/70 hover:bg-blue-100'
+                            ? 'bg-red-50 text-red-700 border-red-300 hover:bg-red-100'
+                            : 'bg-white text-[#004175] border-blue-200 hover:bg-blue-50'
                         }`}
                       >
                         {activePreviewKey === `opening:${activeBellOpeningId ?? 'default'}` ? (
-                          <><Square className="w-2.5 h-2.5 fill-red-500 text-red-500" /> Stop</>
+                          <><Square className="w-3 h-3 fill-red-600 text-red-600" /> Hentikan</>
                         ) : (
-                          <><Play className="w-2.5 h-2.5 fill-[#004175] text-[#004175]" /> Preview</>
+                          <><Play className="w-3 h-3 fill-[#004175] text-[#004175]" /> Dengar</>
                         )}
                       </button>
                     </div>
-                    <div className="space-y-1.5 max-h-[160px] overflow-y-auto styled-scrollbar pr-1">
-                      <label className={`flex items-center gap-2.5 p-2.5 rounded-xl cursor-pointer text-xs transition-colors ${!activeBellOpeningId ? 'bg-white border-2 border-[#004175] shadow-sm' : 'bg-white/60 border border-gray-200 hover:bg-white'}`}>
+                    <div className="space-y-1.5 max-h-[170px] overflow-y-auto styled-scrollbar pr-1">
+                      <label className={`flex items-center gap-2.5 p-2.5 rounded-xl cursor-pointer text-xs sm:text-sm transition-colors ${!activeBellOpeningId ? 'bg-white border-2 border-[#004175] shadow-sm' : 'bg-white border border-gray-200 hover:border-gray-300'}`}>
                         <input type="radio" checked={!activeBellOpeningId} onChange={() => setActiveBellOpeningId(null)} className="accent-[#004175]" />
                         <span className="font-bold text-[#004175] truncate flex-1">Opening.mp3 (Bawaan)</span>
-                        {!activeBellOpeningId && <span className="text-[9px] font-black text-[#004175] bg-[#F9BB00]/30 px-2 py-0.5 rounded-full">AKTIF</span>}
+                        {!activeBellOpeningId && <span className="text-[10px] font-black text-[#004175] bg-[#F9BB00]/40 px-2 py-0.5 rounded-full">AKTIF</span>}
                       </label>
                       {bellLibrary.map(bell => (
-                        <label key={bell.id} className={`flex items-center gap-2.5 p-2.5 rounded-xl cursor-pointer text-xs transition-colors ${activeBellOpeningId === bell.id ? 'bg-white border-2 border-[#004175] shadow-sm' : 'bg-white/60 border border-gray-200 hover:bg-white'}`}>
+                        <label key={bell.id} className={`flex items-center gap-2.5 p-2.5 rounded-xl cursor-pointer text-xs sm:text-sm transition-colors ${activeBellOpeningId === bell.id ? 'bg-white border-2 border-[#004175] shadow-sm' : 'bg-white border border-gray-200 hover:border-gray-300'}`}>
                           <input type="radio" checked={activeBellOpeningId === bell.id} onChange={() => setActiveBellOpeningId(bell.id)} className="accent-[#004175]" />
-                          <span className="font-medium text-[#004175] truncate flex-1 font-mono">{bell.name}</span>
-                          {activeBellOpeningId === bell.id && <span className="text-[9px] font-black text-[#004175] bg-[#F9BB00]/30 px-2 py-0.5 rounded-full">AKTIF</span>}
+                          <span className="font-semibold text-[#004175] truncate flex-1 font-mono">{bell.name}</span>
+                          {activeBellOpeningId === bell.id && <span className="text-[10px] font-black text-[#004175] bg-[#F9BB00]/40 px-2 py-0.5 rounded-full">AKTIF</span>}
                         </label>
                       ))}
                     </div>
                   </div>
 
-                  {/* Bell Penutup */}
-                  <div className="bg-gray-50/70 border border-gray-200/80 rounded-2xl p-4 space-y-3">
-                    <div className="flex items-center justify-between">
+                  {/* Bel Penutup */}
+                  <div className="bg-[#f3f7fb] border-2 border-[#004175]/15 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="text-base">🔕</span>
+                        <span className="text-lg">🔕</span>
                         <div>
-                          <p className="text-xs font-black text-[#004175] uppercase tracking-wider">Bell Penutup</p>
-                          <p className="text-[10px] text-gray-400">Diputar setelah pengumuman selesai</p>
+                          <p className="text-xs sm:text-sm font-black text-[#004175]">Bel Penutup</p>
+                          <p className="text-xs text-gray-600">Berbunyi setelah pengumuman selesai</p>
                         </div>
                       </div>
                       <button
                         onClick={() => previewBell(activeBellEndingId, '/Ending.mp3', `ending:${activeBellEndingId ?? 'default'}`)}
-                        className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold border shadow-sm transition-colors ${
+                        className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold border shadow-xs transition-colors shrink-0 ${
                           activePreviewKey === `ending:${activeBellEndingId ?? 'default'}`
-                            ? 'bg-red-50 text-red-600 border-red-200 hover:bg-red-100'
-                            : 'bg-blue-50 text-[#004175] border-blue-200/70 hover:bg-blue-100'
+                            ? 'bg-red-50 text-red-700 border-red-300 hover:bg-red-100'
+                            : 'bg-white text-[#004175] border-blue-200 hover:bg-blue-50'
                         }`}
                       >
                         {activePreviewKey === `ending:${activeBellEndingId ?? 'default'}` ? (
-                          <><Square className="w-2.5 h-2.5 fill-red-500 text-red-500" /> Stop</>
+                          <><Square className="w-3 h-3 fill-red-600 text-red-600" /> Hentikan</>
                         ) : (
-                          <><Play className="w-2.5 h-2.5 fill-[#004175] text-[#004175]" /> Preview</>
+                          <><Play className="w-3 h-3 fill-[#004175] text-[#004175]" /> Dengar</>
                         )}
                       </button>
                     </div>
-                    <div className="space-y-1.5 max-h-[160px] overflow-y-auto styled-scrollbar pr-1">
-                      <label className={`flex items-center gap-2.5 p-2.5 rounded-xl cursor-pointer text-xs transition-colors ${!activeBellEndingId ? 'bg-white border-2 border-[#004175] shadow-sm' : 'bg-white/60 border border-gray-200 hover:bg-white'}`}>
+                    <div className="space-y-1.5 max-h-[170px] overflow-y-auto styled-scrollbar pr-1">
+                      <label className={`flex items-center gap-2.5 p-2.5 rounded-xl cursor-pointer text-xs sm:text-sm transition-colors ${!activeBellEndingId ? 'bg-white border-2 border-[#004175] shadow-sm' : 'bg-white border border-gray-200 hover:border-gray-300'}`}>
                         <input type="radio" checked={!activeBellEndingId} onChange={() => setActiveBellEndingId(null)} className="accent-[#004175]" />
                         <span className="font-bold text-[#004175] truncate flex-1">Ending.mp3 (Bawaan)</span>
-                        {!activeBellEndingId && <span className="text-[9px] font-black text-[#004175] bg-[#F9BB00]/30 px-2 py-0.5 rounded-full">AKTIF</span>}
+                        {!activeBellEndingId && <span className="text-[10px] font-black text-[#004175] bg-[#F9BB00]/40 px-2 py-0.5 rounded-full">AKTIF</span>}
                       </label>
                       {bellLibrary.map(bell => (
-                        <label key={bell.id} className={`flex items-center gap-2.5 p-2.5 rounded-xl cursor-pointer text-xs transition-colors ${activeBellEndingId === bell.id ? 'bg-white border-2 border-[#004175] shadow-sm' : 'bg-white/60 border border-gray-200 hover:bg-white'}`}>
+                        <label key={bell.id} className={`flex items-center gap-2.5 p-2.5 rounded-xl cursor-pointer text-xs sm:text-sm transition-colors ${activeBellEndingId === bell.id ? 'bg-white border-2 border-[#004175] shadow-sm' : 'bg-white border border-gray-200 hover:border-gray-300'}`}>
                           <input type="radio" checked={activeBellEndingId === bell.id} onChange={() => setActiveBellEndingId(bell.id)} className="accent-[#004175]" />
-                          <span className="font-medium text-[#004175] truncate flex-1 font-mono">{bell.name}</span>
-                          {activeBellEndingId === bell.id && <span className="text-[9px] font-black text-[#004175] bg-[#F9BB00]/30 px-2 py-0.5 rounded-full">AKTIF</span>}
+                          <span className="font-semibold text-[#004175] truncate flex-1 font-mono">{bell.name}</span>
+                          {activeBellEndingId === bell.id && <span className="text-[10px] font-black text-[#004175] bg-[#F9BB00]/40 px-2 py-0.5 rounded-full">AKTIF</span>}
                         </label>
                       ))}
                     </div>
                   </div>
                 </div>
 
-                {/* Koleksi File Kustom (jika ada) */}
+                {/* Koleksi File Bel Kustom */}
                 {bellLibrary.length > 0 && (
-                  <div className="pt-3 border-t border-gray-100 space-y-2">
-                    <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Daftar File Bell Terunggah ({bellLibrary.length})</p>
-                    <div className="max-h-[130px] overflow-y-auto styled-scrollbar divide-y divide-gray-100 border border-gray-200 rounded-xl bg-gray-50/50">
+                  <div className="pt-3 border-t border-gray-200 space-y-2">
+                    <p className="text-xs font-extrabold text-gray-600 uppercase tracking-wide">Daftar Bel Kustom Terunggah ({bellLibrary.length})</p>
+                    <div className="max-h-[140px] overflow-y-auto styled-scrollbar divide-y divide-gray-200 border border-gray-300 rounded-xl bg-gray-50/70">
                       {bellLibrary.map(bell => (
-                        <div key={bell.id} className="flex items-center gap-2 px-3.5 py-2">
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#F9BB00] shrink-0" />
-                          <p className="flex-1 min-w-0 text-xs font-medium text-[#004175] truncate font-mono">{bell.name}</p>
+                        <div key={bell.id} className="flex items-center gap-2 px-3.5 py-2.5">
+                          <span className="w-2 h-2 rounded-full bg-[#F9BB00] shrink-0" />
+                          <p className="flex-1 min-w-0 text-xs sm:text-sm font-semibold text-[#004175] truncate font-mono">{bell.name}</p>
                           <button
                             onClick={() => previewBell(bell.id, '/Opening.mp3', `library:${bell.id}`)}
-                            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-colors ${
+                            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors ${
                               activePreviewKey === `library:${bell.id}`
-                                ? 'bg-red-50 text-red-600 border-red-200 hover:bg-red-100'
-                                : 'bg-blue-50 text-[#004175] border-blue-200/70 hover:bg-blue-100'
+                                ? 'bg-red-50 text-red-700 border-red-300 hover:bg-red-100'
+                                : 'bg-white text-[#004175] border-blue-200 hover:bg-blue-50'
                             }`}
                           >
                             {activePreviewKey === `library:${bell.id}` ? (
-                              <><Square className="w-2.5 h-2.5 fill-red-500 text-red-500" /> Stop</>
+                              <><Square className="w-3 h-3 fill-red-600 text-red-600" /> Hentikan</>
                             ) : (
-                              <><Play className="w-2.5 h-2.5 fill-[#004175] text-[#004175]" /> Tes</>
+                              <><Play className="w-3 h-3 fill-[#004175] text-[#004175]" /> Dengar</>
                             )}
                           </button>
                           <button
                             onClick={() => setDeleteBellTarget(bell)}
-                            className="p-1 rounded text-red-400 hover:bg-red-50 hover:text-red-600 transition-colors"
-                            title="Hapus file ini"
+                            className="p-1.5 rounded-lg text-red-600 bg-red-50 hover:bg-red-100 transition-colors"
+                            title="Hapus berkas bel ini"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -4273,23 +4500,23 @@ export function SettingsPage() {
                 )}
               </div>
 
-              {/* 4. KARTU ATURAN PENGUCAPAN (SATU FITUR) */}
-              <div className="bg-white p-5 sm:p-6 rounded-[1.5rem] border border-gray-100 shadow-sm space-y-5">
+              {/* 4. ATURAN PELAFALAN SINGKATAN */}
+              <div id="set-spelling" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
-                      <Languages className="w-4 h-4" />
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
+                      <Languages className="w-5 h-5" />
                     </div>
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="font-black text-[#004175] text-base sm:text-lg uppercase tracking-tight">Aturan Pengucapan</h3>
+                        <h3 className="font-black text-[#004175] text-base sm:text-lg tracking-tight">Aturan Pelafalan Singkatan</h3>
                         {customSpellingRules.length > 0 && (
-                          <span className="px-2 py-0.5 rounded-full bg-[#004175]/10 text-[#004175] text-[10px] font-black uppercase tracking-widest">
+                          <span className="px-2.5 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-[#004175] text-xs font-bold">
                             {customSpellingRules.filter(r => r.enabled).length}/{customSpellingRules.length} aktif
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-gray-400 font-medium">Ganti kata atau singkatan sebelum naskah dikirim ke suara TTS</p>
+                      <p className="text-xs sm:text-sm text-gray-600 font-medium">Atur cara pembacaan singkatan atau istilah khusus agar terdengar tepat</p>
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -4297,18 +4524,18 @@ export function SettingsPage() {
                       type="button"
                       onClick={handleExportRules}
                       disabled={customSpellingRules.length === 0}
-                      className="flex items-center gap-1.5 px-3 py-2 bg-gray-100 text-gray-600 rounded-xl font-bold text-xs hover:bg-gray-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                      title="Export aturan pengucapan kustom ke JSON"
+                      className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs hover:bg-gray-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                      title="Ekspor aturan pelafalan ke berkas JSON"
                     >
-                      <Download className="w-3.5 h-3.5" /> Export
+                      <Download className="w-3.5 h-3.5" /> Ekspor
                     </button>
                     <button
                       type="button"
                       onClick={() => rulesImportInputRef.current?.click()}
-                      className="flex items-center gap-1.5 px-3 py-2 bg-gray-100 text-gray-600 rounded-xl font-bold text-xs hover:bg-gray-200 transition-colors"
-                      title="Import aturan pengucapan dari file JSON"
+                      className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs hover:bg-gray-100 transition-colors"
+                      title="Impor aturan pelafalan dari berkas JSON"
                     >
-                      <Upload className="w-3.5 h-3.5" /> Import
+                      <Upload className="w-3.5 h-3.5" /> Impor
                     </button>
                     <input
                       ref={rulesImportInputRef}
@@ -4320,107 +4547,91 @@ export function SettingsPage() {
                   </div>
                 </div>
 
-                <div className="bg-blue-50/70 border border-blue-100 rounded-2xl p-4 space-y-1.5">
-                  <p className="text-xs font-bold text-[#004175]">Cara Kerja:</p>
-                  <p className="text-[11px] text-gray-600 leading-relaxed">
-                    Setiap kata di kolom <span className="font-bold text-[#004175]">"Teks Asli"</span> otomatis dibacakan sesuai kolom <span className="font-bold text-[#004175]">"Dibacakan Sebagai"</span>. Aturan sistem bawaan (UGM, WIB, L1, L5, ETD) sudah berjalan otomatis.
+                <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 space-y-1">
+                  <p className="text-xs sm:text-sm font-extrabold text-[#004175]">Cara Kerja:</p>
+                  <p className="text-xs sm:text-sm text-gray-700 leading-relaxed">
+                    Kata di kolom <span className="font-bold text-[#004175]">&ldquo;Teks Asli&rdquo;</span> akan dibacakan sesuai kolom <span className="font-bold text-[#004175]">&ldquo;Dibacakan Sebagai&rdquo;</span>. Singkatan bawaan UGM (<strong>UGM, WIB, L1–L5, ETD</strong>) sudah berjalan otomatis.
                   </p>
                 </div>
 
-                <div className="border border-gray-200 rounded-xl overflow-hidden">
+                <div className="border border-gray-300 rounded-xl overflow-hidden">
                   {customSpellingRules.length > 0 && (
-                    <div className="hidden sm:flex items-center gap-2 px-4 py-2 bg-gray-50 border-b border-gray-200">
+                    <div className="hidden sm:flex items-center gap-2 px-4 py-2.5 bg-gray-100 border-b border-gray-300">
                       <div className="w-5 shrink-0" />
-                      <p className="flex-[2] text-[10px] font-black text-gray-400 uppercase tracking-widest">Teks Asli</p>
+                      <p className="flex-[2] text-xs font-extrabold text-gray-700 uppercase tracking-wide">Teks Asli</p>
                       <div className="w-4 shrink-0" />
-                      <p className="flex-[2] text-[10px] font-black text-gray-400 uppercase tracking-widest">Dibacakan Sebagai</p>
-                      <p className="w-[72px] shrink-0 text-[10px] font-black text-gray-400 uppercase tracking-widest text-center">Bahasa</p>
-                      <div className="w-7 shrink-0" />
+                      <p className="flex-[2] text-xs font-extrabold text-gray-700 uppercase tracking-wide">Dibacakan Sebagai</p>
+                      <p className="w-[82px] shrink-0 text-xs font-extrabold text-gray-700 uppercase tracking-wide text-center">Bahasa</p>
+                      <div className="w-8 shrink-0" />
                     </div>
                   )}
 
                   {customSpellingRules.length > 0 && (
-                    <div className="max-h-[240px] overflow-y-auto styled-scrollbar divide-y divide-gray-100">
+                    <div className="max-h-[240px] overflow-y-auto styled-scrollbar divide-y divide-gray-200">
                       {customSpellingRules.map(rule => (
-                        <div key={rule.id} className={`flex flex-wrap sm:flex-nowrap items-center gap-2 px-3 sm:px-4 py-2.5 transition-colors ${rule.enabled ? '' : 'opacity-50'}`}>
-                          {(() => {
-                            const isDefaultRule = rule.id.startsWith('default-');
-                            return (
-                              <>
-                                <button
-                                  onClick={() => toggleRule(rule.id)}
-                                  title={rule.enabled ? "Aktif — klik untuk nonaktifkan" : "Nonaktif — klik untuk aktifkan"}
-                                  className={`shrink-0 transition-colors ${rule.enabled ? 'text-[#004175]' : 'text-gray-300'}`}
-                                >
-                                  {rule.enabled ? <ToggleRight className="w-5 h-5" /> : <ToggleLeft className="w-5 h-5" />}
-                                </button>
-                                <input
-                                  value={rule.from}
-                                  onChange={e => updateRule(rule.id, 'from', e.target.value)}
-                                  placeholder="teks asli"
-                                  disabled={isDefaultRule}
-                                  className="flex-1 sm:flex-[2] min-w-[110px] px-2.5 py-1.5 rounded-lg bg-gray-50 border border-gray-200 text-xs sm:text-sm text-[#004175] font-mono font-medium focus:outline-none focus:border-[#004175] disabled:bg-gray-100 disabled:text-gray-400"
-                                />
-                                <span className="text-gray-300 text-sm font-bold shrink-0">→</span>
-                                <input
-                                  value={rule.to}
-                                  onChange={e => updateRule(rule.id, 'to', e.target.value)}
-                                  placeholder="dibacakan sebagai"
-                                  disabled={isDefaultRule}
-                                  className="flex-1 sm:flex-[2] min-w-[120px] px-2.5 py-1.5 rounded-lg bg-gray-50 border border-gray-200 text-xs sm:text-sm text-[#004175] font-medium focus:outline-none focus:border-[#004175] disabled:bg-gray-100 disabled:text-gray-400"
-                                />
-                                <select
-                                  value={rule.lang ?? 'id'}
-                                  onChange={e => updateRule(rule.id, 'lang', e.target.value)}
-                                  aria-label="Bahasa aturan"
-                                  disabled={isDefaultRule}
-                                  className="w-[72px] shrink-0 px-1.5 py-1.5 rounded-lg bg-gray-50 border border-gray-200 text-xs font-bold text-[#004175] focus:outline-none focus:border-[#004175] cursor-pointer disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed"
-                                >
-                                  <option value="id">ID</option>
-                                  <option value="en">EN</option>
-                                  <option value="both">ID+EN</option>
-                                </select>
-                                {isDefaultRule ? (
-                                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-blue-100/60 text-[#004175] text-[9px] font-black uppercase tracking-widest">
-                                    Default
-                                  </span>
-                                ) : (
-                                  <button onClick={() => setDeleteRuleTarget(rule)} title="Hapus aturan" className="shrink-0 p-1.5 rounded-lg text-red-400 hover:bg-red-50 hover:text-red-600 transition-colors">
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
-                              </>
-                            );
-                          })()}
+                        <div key={rule.id} className={`flex flex-wrap sm:flex-nowrap items-center gap-2 px-3 sm:px-4 py-2.5 transition-colors ${rule.enabled ? '' : 'opacity-60'}`}>
+                          <button
+                            onClick={() => toggleRule(rule.id)}
+                            title={rule.enabled ? "Aktif — klik untuk nonaktifkan" : "Nonaktif — klik untuk aktifkan"}
+                            className={`shrink-0 transition-colors ${rule.enabled ? 'text-[#004175]' : 'text-gray-400'}`}
+                          >
+                            {rule.enabled ? <ToggleRight className="w-6 h-6" /> : <ToggleLeft className="w-6 h-6" />}
+                          </button>
+                          <input
+                            value={rule.from}
+                            onChange={e => updateRule(rule.id, 'from', e.target.value)}
+                            placeholder="Teks asli"
+                            className="flex-1 sm:flex-[2] min-w-[110px] px-3 py-2 rounded-lg bg-white border border-gray-300 text-xs sm:text-sm text-[#004175] font-mono font-semibold focus:outline-none focus:border-[#004175]"
+                          />
+                          <span className="text-gray-500 text-sm font-bold shrink-0">→</span>
+                          <input
+                            value={rule.to}
+                            onChange={e => updateRule(rule.id, 'to', e.target.value)}
+                            placeholder="Dibacakan sebagai"
+                            className="flex-1 sm:flex-[2] min-w-[120px] px-3 py-2 rounded-lg bg-white border border-gray-300 text-xs sm:text-sm text-[#004175] font-semibold focus:outline-none focus:border-[#004175]"
+                          />
+                          <select
+                            value={rule.lang ?? 'id'}
+                            onChange={e => updateRule(rule.id, 'lang', e.target.value)}
+                            aria-label="Bahasa aturan"
+                            className="w-[82px] shrink-0 px-2 py-2 rounded-lg bg-white border border-gray-300 text-xs font-bold text-[#004175] focus:outline-none focus:border-[#004175] cursor-pointer"
+                          >
+                            <option value="id">ID</option>
+                            <option value="en">EN</option>
+                            <option value="both">ID+EN</option>
+                          </select>
+                          <button onClick={() => setDeleteRuleTarget(rule)} title="Hapus aturan" className="shrink-0 p-2 rounded-lg text-red-600 bg-red-50 hover:bg-red-100 transition-colors">
+                            <Trash2 className="w-4 h-4" />
+                          </button>
                         </div>
                       ))}
                     </div>
                   )}
 
                   {/* Input Tambah Aturan Baru */}
-                  <div className="px-3 sm:px-4 py-3 border-t border-gray-200 bg-gray-50/30">
+                  <div className="px-3 sm:px-4 py-3.5 border-t border-gray-200 bg-gray-50">
                     <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                      <div className="hidden sm:block w-5 shrink-0" />
+                      <div className="hidden sm:block w-6 shrink-0" />
                       <input
                         value={newFrom}
                         onChange={e => setNewFrom(e.target.value)}
                         onKeyDown={e => e.key === 'Enter' && addRule()}
                         placeholder='Teks asli, misal: "Dr"'
-                        className="flex-1 sm:flex-[2] min-w-[120px] px-2.5 py-1.5 rounded-lg bg-white border border-gray-300 text-xs sm:text-sm font-mono focus:outline-none focus:border-[#004175]"
+                        className="flex-1 sm:flex-[2] min-w-[120px] px-3 py-2 rounded-lg bg-white border-2 border-gray-300 text-xs sm:text-sm font-mono text-gray-900 placeholder:text-gray-500 focus:outline-none focus:border-[#004175]"
                       />
-                      <span className="text-gray-300 text-sm font-bold shrink-0">→</span>
+                      <span className="text-gray-500 text-sm font-bold shrink-0">→</span>
                       <input
                         value={newTo}
                         onChange={e => setNewTo(e.target.value)}
                         onKeyDown={e => e.key === 'Enter' && addRule()}
                         placeholder='Dibaca sebagai, misal: "Dokter"'
-                        className="flex-1 sm:flex-[2] min-w-[120px] px-2.5 py-1.5 rounded-lg bg-white border border-gray-300 text-xs sm:text-sm focus:outline-none focus:border-[#004175]"
+                        className="flex-1 sm:flex-[2] min-w-[120px] px-3 py-2 rounded-lg bg-white border-2 border-gray-300 text-xs sm:text-sm text-gray-900 placeholder:text-gray-500 focus:outline-none focus:border-[#004175]"
                       />
                       <select
                         value={newLang}
                         onChange={e => setNewLang(e.target.value as 'id' | 'en' | 'both')}
                         aria-label="Bahasa aturan baru"
-                        className="w-[72px] shrink-0 px-1.5 py-1.5 rounded-lg bg-white border border-gray-300 text-xs font-bold text-[#004175] focus:outline-none focus:border-[#004175] cursor-pointer"
+                        className="w-[82px] shrink-0 px-2 py-2 rounded-lg bg-white border-2 border-gray-300 text-xs font-bold text-[#004175] focus:outline-none focus:border-[#004175] cursor-pointer"
                       >
                         <option value="id">ID</option>
                         <option value="en">EN</option>
@@ -4429,25 +4640,172 @@ export function SettingsPage() {
                       <button
                         onClick={addRule}
                         disabled={!newFrom.trim()}
-                        title="Tambah aturan"
-                        className="shrink-0 flex items-center justify-center gap-1 px-3 py-1.5 bg-[#004175] text-white rounded-lg text-xs font-bold hover:bg-[#003159] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shadow-sm"
+                        title="Tambah aturan pelafalan baru"
+                        className="shrink-0 flex items-center justify-center gap-1 px-3.5 py-2 bg-[#004175] text-white rounded-lg text-xs sm:text-sm font-bold hover:bg-[#003159] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shadow-sm"
                       >
-                        <Plus className="w-3 h-3" /> Tambah
+                        <Plus className="w-3.5 h-3.5" /> Tambah
                       </button>
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* 5. KARTU INFORMASI SISTEM & PEMBARUAN (GABUNGAN SATU FITUR) */}
-              <div className="bg-white rounded-[1.5rem] border border-gray-100 shadow-sm overflow-hidden space-y-0">
-                <div className="p-6 space-y-5">
+              {/* 5. PENERJEMAH OTOMATIS (INDONESIA -> INGGRIS) */}
+              <div id="set-translate" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-5">
+                <div className="flex items-center gap-3.5">
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
+                    <Languages className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-black text-[#004175] text-base sm:text-lg tracking-tight">Penerjemah Otomatis (Indonesia → Inggris)</h3>
+                    <p className="text-xs sm:text-sm text-gray-600 font-medium">Pilih layanan penerjemah yang dipakai saat menulis pengumuman dwibahasa</p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+                  {[
+                    { value: 'google', label: 'Google Translate', desc: 'Bawaan gratis, cepat, langsung siap dipakai tanpa pengaturan tambahan', badge: 'Bawaan' },
+                    { value: 'deepl', label: 'DeepL Translate', desc: 'Hasil terjemahan lebih alami dan kontekstual (perlu kunci API)', badge: 'Opsional' },
+                  ].map(eng => (
+                    <button
+                      key={eng.value}
+                      onClick={() => setTranslationEngine(eng.value as 'google' | 'deepl')}
+                      className={`relative p-4 rounded-2xl border-2 transition-all duration-200 text-left ${
+                        translationEngine === eng.value
+                          ? 'border-[#004175] bg-blue-50/70 shadow-sm'
+                          : 'border-gray-300 bg-white hover:border-[#004175]/50 hover:bg-gray-50'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2 mb-1.5">
+                        <p className={`text-sm sm:text-base font-extrabold ${translationEngine === eng.value ? 'text-[#004175]' : 'text-gray-800'}`}>{eng.label}</p>
+                        <span className={`px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wide ${
+                          translationEngine === eng.value
+                            ? 'bg-[#004175] text-[#F9BB00]'
+                            : 'bg-gray-100 text-gray-600 border border-gray-200'
+                        }`}>{eng.badge}</span>
+                      </div>
+                      <p className="text-xs text-gray-600 leading-relaxed">{eng.desc}</p>
+                    </button>
+                  ))}
+                </div>
+
+                {translationEngine === 'google' && (
+                  <div className="bg-blue-50 border border-blue-200 rounded-xl p-4">
+                    <p className="text-xs sm:text-sm text-[#004175] leading-relaxed">
+                      <span className="font-bold">Info:</span> Google Translate aktif langsung tanpa kunci API, dilengkapi perlindungan istilah institusi (UGM, L1–L5, ETD, OPAC, KTM) dan konversi jam otomatis.
+                    </p>
+                  </div>
+                )}
+
+                {translationEngine === 'deepl' && (
+                  <div
+                    className={`rounded-xl p-4 border space-y-3 ${
+                      deeplConfigured === false
+                        ? 'bg-amber-50 border-amber-300'
+                        : 'bg-emerald-50 border-emerald-200'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <p className={`text-xs sm:text-sm leading-relaxed ${deeplConfigured === false ? 'text-amber-950' : 'text-emerald-900'}`}>
+                        {deeplConfigured === false ? (
+                          <>
+                            <span className="font-bold">Kunci API DeepL belum terpasang</span> di perangkat ini. Selama belum diisi administrator di berkas <code>.env</code>, terjemahan otomatis dialihkan ke <strong>Google Translate</strong>.
+                          </>
+                        ) : (
+                          <>
+                            <span className="font-bold">DeepL terdeteksi aktif.</span> Kunci API tersedia di konfigurasi lokal. Jika kuota habis atau gagal, sistem otomatis beralih ke Google Translate.
+                          </>
+                        )}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void handleTestDeepl()}
+                        disabled={testingDeepl}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-gray-300 text-[#004175] hover:bg-blue-50 hover:border-[#004175] text-xs font-bold shrink-0 disabled:opacity-50 transition-colors"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${testingDeepl ? 'animate-spin' : ''}`} />
+                        {testingDeepl ? 'Menguji...' : 'Tes Koneksi DeepL'}
+                      </button>
+                    </div>
+                    {deeplTestResult && (
+                      <div
+                        className={`text-xs font-bold px-3.5 py-2.5 rounded-xl border ${
+                          deeplTestResult.valid
+                            ? 'bg-white border-emerald-300 text-emerald-800'
+                            : 'bg-white border-red-300 text-red-700'
+                        }`}
+                      >
+                        {deeplTestResult.message}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 6. CADANGKAN & PULIHKAN DATA (ALL-IN-ONE — DIPINDAH KE BAWAH KARENA JARANG DIPAKAI) */}
+              <div id="set-backup" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
+                      <FileCheck2 className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="font-black text-[#004175] text-base sm:text-lg tracking-tight">Cadangkan &amp; Pulihkan Data (All-in-One)</h3>
+                      <p className="text-xs sm:text-sm text-gray-600 font-medium">
+                        Simpan atau pulihkan seluruh data aplikasi (Pengaturan, Template, Jadwal, Musik, Bel, &amp; Pelafalan) dalam 1 berkas JSON
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleExportAllSystem}
+                      className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-blue-50 text-[#004175] border border-blue-300 rounded-xl font-bold text-xs sm:text-sm hover:bg-blue-100 transition-colors"
+                    >
+                      <Download className="w-4 h-4" /> Cadangkan Semua
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fullBackupImportInputRef.current?.click()}
+                      disabled={isRestoringBackup}
+                      className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-[#004175] text-white rounded-xl font-bold text-xs sm:text-sm hover:bg-[#003159] shadow-sm transition-colors disabled:opacity-50"
+                    >
+                      <Upload className="w-4 h-4" /> {isRestoringBackup ? "Memulihkan..." : "Pulihkan Data"}
+                    </button>
+                    <input
+                      ref={fullBackupImportInputRef}
+                      type="file"
+                      accept=".json"
+                      className="hidden"
+                      onChange={handleImportAllSystemSelect}
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 pt-1">
+                  {[
+                    { label: "Template Naskah", val: `${announcements.length} item` },
+                    { label: "Jadwal Siaran", val: `${schedules.length} jadwal` },
+                    { label: "Musik Penutup", val: `${musicTracks.length} lagu` },
+                    { label: "Bel Kustom", val: `${bellLibrary.length} berkas` },
+                    { label: "Aturan Pelafalan", val: `${customSpellingRules.length} aturan` },
+                  ].map((item, idx) => (
+                    <div key={idx} className="p-3 rounded-xl bg-gray-50 border border-gray-200">
+                      <p className="text-[11px] font-bold text-gray-600 truncate">{item.label}</p>
+                      <p className="text-sm font-black text-[#004175] mt-0.5">{item.val}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* 7. INFORMASI APLIKASI & PEMBARUAN */}
+              <div id="set-info" className="bg-white rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 overflow-hidden">
+                <div className="p-5 sm:p-6 space-y-5">
                   <div className="flex items-center justify-between flex-wrap gap-4">
                     <div className="flex items-center gap-4">
-                      <img src="/logo_aplikasi.png" alt="SIMANTU" className="w-12 h-12 rounded-2xl border border-gray-100 shadow-sm" />
+                      <img src="/logo_aplikasi.png" alt="SIMANTU" className="w-12 h-12 rounded-2xl border border-gray-200 shadow-sm" />
                       <div>
-                        <h4 className="font-display font-black text-xl text-[#004175]">SIMANTU<span className="text-[#F9BB00]">.</span></h4>
-                        <p className="text-gray-400 text-xs font-medium">Sistem Informasi Pengumuman Terpadu</p>
+                        <h4 className="font-display font-black text-xl text-[#004175]">Informasi Sistem &amp; Pembaruan</h4>
+                        <p className="text-gray-600 text-xs sm:text-sm font-medium">SIMANTU &mdash; Sistem Informasi Pengumuman Terpadu</p>
                       </div>
                     </div>
                     {(window as any).electronAPI && (
@@ -4458,31 +4816,31 @@ export function SettingsPage() {
                             (window as any).electronAPI?.checkForUpdates?.();
                           }}
                           disabled={checkingUpdate}
-                          className="flex items-center gap-1.5 px-3.5 py-2 bg-[#004175] text-white rounded-xl text-xs font-bold hover:bg-[#003159] disabled:opacity-50 disabled:cursor-not-allowed shadow-sm transition-all"
+                          className="flex items-center gap-1.5 px-4 py-2.5 bg-[#004175] text-white rounded-xl text-xs sm:text-sm font-bold hover:bg-[#003159] disabled:opacity-50 disabled:cursor-not-allowed shadow-sm transition-all"
                         >
-                          <RefreshCw className={`w-3.5 h-3.5 transition-transform ${checkingUpdate ? 'animate-spin' : ''}`} />
+                          <RefreshCw className={`w-4 h-4 transition-transform ${checkingUpdate ? 'animate-spin' : ''}`} />
                           {checkingUpdate ? 'Memeriksa...' : 'Periksa Update'}
                         </button>
                         {updateInfo?.type === 'downloaded' && (
                           <button
                             onClick={() => (window as any).electronAPI?.installUpdateNow?.()}
-                            className="flex items-center gap-1.5 px-3.5 py-2 bg-[#F9BB00] text-[#004175] rounded-xl text-xs font-bold hover:bg-[#e0a800] shadow-sm transition-all"
+                            className="flex items-center gap-1.5 px-4 py-2.5 bg-[#F9BB00] text-[#004175] rounded-xl text-xs sm:text-sm font-bold hover:bg-[#e0a800] shadow-sm transition-all"
                           >
-                            <Download className="w-3.5 h-3.5" />
-                            Pasang &amp; Restart
+                            <Download className="w-4 h-4" />
+                            Pasang &amp; Mulai Ulang
                           </button>
                         )}
                       </div>
                     )}
                   </div>
 
-                  {/* Status Pembaruan (jika ada respons update) */}
+                  {/* Status Pembaruan */}
                   {updateInfo && (
-                    <div className={`p-3 rounded-xl text-xs font-medium flex items-start gap-2 ${
-                      updateInfo.type === 'downloaded' || updateInfo.type === 'not-available' ? 'bg-blue-50 text-[#004175] border border-blue-100' :
-                      updateInfo.type === 'available' || updateInfo.type === 'downloading' ? 'bg-blue-50 text-[#004175] border border-blue-100' :
-                      updateInfo.type === 'error' ? 'bg-red-50 text-red-700' :
-                      'bg-gray-50 text-gray-500'
+                    <div className={`p-3.5 rounded-xl text-xs sm:text-sm font-semibold flex items-start gap-2.5 border ${
+                      updateInfo.type === 'downloaded' || updateInfo.type === 'not-available' ? 'bg-blue-50 text-[#004175] border-blue-200' :
+                      updateInfo.type === 'available' || updateInfo.type === 'downloading' ? 'bg-blue-50 text-[#004175] border-blue-200' :
+                      updateInfo.type === 'error' ? 'bg-red-50 text-red-800 border-red-200' :
+                      'bg-gray-50 text-gray-700 border-gray-200'
                     }`}>
                       <span className="mt-0.5 shrink-0 font-black text-sm leading-none">
                         {updateInfo.type === 'downloaded' || updateInfo.type === 'not-available' ? '✓' :
@@ -4490,34 +4848,34 @@ export function SettingsPage() {
                       </span>
                       <span className="flex-1 leading-relaxed">{updateInfo.message}</span>
                       {updateInfo.version && (
-                        <span className="shrink-0 font-bold text-[10px] opacity-70 ml-2">{updateInfo.version}</span>
+                        <span className="shrink-0 font-bold text-xs opacity-80 ml-2">{updateInfo.version}</span>
                       )}
                     </div>
                   )}
 
                   {/* Metadata Grid */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-px bg-gray-200/60 rounded-xl overflow-hidden border border-gray-200/60">
-                    <div className="p-3 bg-gray-50">
-                      <p className="text-[9px] text-gray-400 font-bold uppercase tracking-widest mb-0.5">Versi</p>
-                      <p className="text-xs font-bold text-[#004175]">{APP_VERSION}</p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200">
+                      <p className="text-[11px] text-gray-600 font-bold uppercase tracking-wide mb-0.5">Versi</p>
+                      <p className="text-sm font-black text-[#004175]">{APP_VERSION}</p>
                     </div>
-                    <div className="p-3 bg-gray-50">
-                      <p className="text-[9px] text-gray-400 font-bold uppercase tracking-widest mb-0.5">Platform</p>
-                      <p className="text-xs font-bold text-[#004175]">Electron Desktop</p>
+                    <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200">
+                      <p className="text-[11px] text-gray-600 font-bold uppercase tracking-wide mb-0.5">Platform</p>
+                      <p className="text-sm font-black text-[#004175]">Desktop Windows</p>
                     </div>
-                    <div className="p-3 bg-gray-50">
-                      <p className="text-[9px] text-gray-400 font-bold uppercase tracking-widest mb-0.5">Framework</p>
-                      <p className="text-xs font-bold text-[#004175]">React + Express</p>
+                    <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200">
+                      <p className="text-[11px] text-gray-600 font-bold uppercase tracking-wide mb-0.5">Teknologi</p>
+                      <p className="text-sm font-black text-[#004175]">React + Express</p>
                     </div>
-                    <div className="p-3 bg-gray-50">
-                      <p className="text-[9px] text-gray-400 font-bold uppercase tracking-widest mb-0.5">Lokus</p>
-                      <p className="text-xs font-bold text-[#004175] truncate" title="Perpustakaan dan Arsip UGM">Perpustakaan &amp; Arsip</p>
+                    <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200">
+                      <p className="text-[11px] text-gray-600 font-bold uppercase tracking-wide mb-0.5">Lokus</p>
+                      <p className="text-sm font-black text-[#004175] truncate" title="Perpustakaan dan Arsip UGM">Perpustakaan &amp; Arsip</p>
                     </div>
                   </div>
                 </div>
 
-                <div className="px-6 py-3 bg-gray-50 border-t border-gray-100">
-                  <p className="text-gray-400 text-[10px] font-bold uppercase tracking-widest text-center">
+                <div className="px-6 py-3 bg-gray-50 border-t border-gray-200">
+                  <p className="text-gray-600 text-xs font-bold text-center">
                     &copy; {new Date().getFullYear()} SIMANTU &mdash; Perpustakaan dan Arsip UGM
                   </p>
                 </div>

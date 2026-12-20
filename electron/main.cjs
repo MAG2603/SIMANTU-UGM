@@ -94,6 +94,20 @@ function showSystemNotification(title, body) {
   }
 }
 
+function formatUpdaterErrorMessage(error) {
+  const raw = error instanceof Error ? error.message : String(error || "");
+  if (/ERR_INTERNET_DISCONNECTED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNREFUSED|network|net::/i.test(raw)) {
+    return "Tidak dapat memeriksa pembaruan karena tidak ada koneksi internet. Coba lagi saat perangkat terhubung.";
+  }
+  if (/404|Cannot find latest|No published versions/i.test(raw)) {
+    return "Server pembaruan belum memiliki rilis terbaru yang tersedia untuk diunduh.";
+  }
+  if (/403|rate limit/i.test(raw)) {
+    return "Permintaan pemeriksaan pembaruan sedang dibatasi sementara. Silakan coba beberapa menit lagi.";
+  }
+  return "Gagal memeriksa pembaruan aplikasi. Pastikan koneksi internet stabil lalu coba lagi.";
+}
+
 function publishUpdaterStatus(type, message, extra = {}) {
   const payload = { type, message, ...extra };
   console.log("[SIMANTU][Updater]", type, message);
@@ -125,9 +139,10 @@ async function checkForUpdatesNow() {
     const result = await updater.checkForUpdates();
     return { ok: true, info: result?.updateInfo ?? null };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    publishUpdaterStatus("error", `Gagal memeriksa pembaruan: ${message}`, { error: message });
-    return { ok: false, message };
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const friendlyMessage = formatUpdaterErrorMessage(error);
+    publishUpdaterStatus("error", friendlyMessage, { error: rawMessage });
+    return { ok: false, message: friendlyMessage };
   }
 }
 
@@ -243,8 +258,8 @@ function setupAutoUpdater() {
   });
 
   updater.on("error", (error) => {
-    const message = error instanceof Error ? error.message : String(error);
-    publishUpdaterStatus("error", `Updater mengalami kendala: ${message}`, { error: message });
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    publishUpdaterStatus("error", formatUpdaterErrorMessage(error), { error: rawMessage });
   });
 
   setTimeout(() => {

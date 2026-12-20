@@ -23,11 +23,10 @@ export function useFetchMissedSchedules() {
       try {
         // Try to use Electron API if available
         if (typeof window !== "undefined" && (window as any).electronAPI?.fetchMissedSchedules) {
-          const serverUrl = window.location.href.replace(/\/$/, "");
+          const serverUrl = window.location.origin.replace(/\/$/, "");
           const missed = await (window as any).electronAPI.fetchMissedSchedules(serverUrl);
           
           if (missed && missed.length > 0) {
-            console.log(`[SIMANTU] Found ${missed.length} missed schedule(s)`);
             // Refetch schedules to update UI
             await refetch();
             
@@ -47,7 +46,6 @@ export function useFetchMissedSchedules() {
           if (res.ok) {
             const missed: Schedule[] = await res.json();
             if (missed && missed.length > 0) {
-              console.log(`[SIMANTU] Found ${missed.length} missed schedule(s) via API`);
               await refetch();
               
               toast({

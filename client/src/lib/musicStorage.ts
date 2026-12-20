@@ -107,18 +107,43 @@ export async function clearAllMusicTracks(): Promise<void> {
   });
 }
 
+export const MAX_MUSIC_FILE_SIZE_MB = 25;
+const MAX_MUSIC_FILE_SIZE_BYTES = MAX_MUSIC_FILE_SIZE_MB * 1024 * 1024;
+const ALLOWED_AUDIO_EXT_RE = /\.(mp3|wav|ogg|m4a|aac|flac|webm)$/i;
+
 /**
  * Helper to process an uploaded audio File into a MusicTrack object
  */
 export async function processAudioFile(file: File): Promise<MusicTrack> {
-  return new Promise((resolve, reject) => {
-    // 1. Read duration via temporary HTML5 audio
-    const objectUrl = URL.createObjectURL(file);
-    const tempAudio = new Audio(objectUrl);
+  if (!file || file.size === 0) {
+    throw new Error("File audio kosong atau tidak dapat dibaca.");
+  }
+  if (file.size > MAX_MUSIC_FILE_SIZE_BYTES) {
+    throw new Error(
+      `Ukuran file terlalu besar (${(file.size / (1024 * 1024)).toFixed(1)} MB). Batas maksimal adalah ${MAX_MUSIC_FILE_SIZE_MB} MB per lagu.`
+    );
+  }
+  const hasAudioMime = Boolean(file.type && file.type.startsWith("audio/"));
+  const hasAudioExt = ALLOWED_AUDIO_EXT_RE.test(file.name || "");
+  if (!hasAudioMime && !hasAudioExt) {
+    throw new Error("Format file tidak didukung. Pilih file audio valid (MP3, WAV, OGG, M4A, atau FLAC).");
+  }
 
-    const onAudioMetadata = () => {
-      const duration = tempAudio.duration && isFinite(tempAudio.duration) ? Math.round(tempAudio.duration) : undefined;
+  return new Promise((resolve, reject) => {
+    // 1. Validate audio decodability & read duration via temporary HTML5 audio
+    const objectUrl = URL.createObjectURL(file);
+    const tempAudio = new Audio();
+    tempAudio.preload = "metadata";
+
+    const cleanup = () => {
+      tempAudio.onloadedmetadata = null;
+      tempAudio.onerror = null;
       URL.revokeObjectURL(objectUrl);
+    };
+
+    tempAudio.onloadedmetadata = () => {
+      const duration = tempAudio.duration && isFinite(tempAudio.duration) ? Math.round(tempAudio.duration) : undefined;
+      cleanup();
 
       // 2. Read as Data URL for robust storage
       const reader = new FileReader();
@@ -133,27 +158,15 @@ export async function processAudioFile(file: File): Promise<MusicTrack> {
           createdAt: new Date().toISOString(),
         });
       };
-      reader.onerror = () => reject(new Error("Gagal membaca data file"));
+      reader.onerror = () => reject(new Error("Gagal membaca data file audio."));
       reader.readAsDataURL(file);
     };
 
-    tempAudio.onloadedmetadata = onAudioMetadata;
     tempAudio.onerror = () => {
-      // Fallback if metadata fails to load (still proceed)
-      URL.revokeObjectURL(objectUrl);
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const data = e.target?.result as string;
-        resolve({
-          id: `music-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          name: file.name.replace(/\.[^/.]+$/, ""),
-          size: file.size,
-          data,
-          createdAt: new Date().toISOString(),
-        });
-      };
-      reader.onerror = () => reject(new Error("Gagal membaca file"));
-      reader.readAsDataURL(file);
+      cleanup();
+      reject(new Error("File audio rusak atau format tidak dapat diputar. Pilih file MP3/WAV yang valid."));
     };
+
+    tempAudio.src = objectUrl;
   });
 }

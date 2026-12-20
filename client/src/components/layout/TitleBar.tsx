@@ -6,17 +6,6 @@ import { useSchedules } from "@/hooks/use-schedules";
 import { useAppContext } from "@/context/AppContext";
 import { format } from "date-fns";
 
-declare global {
-  interface Window {
-    electronAPI?: {
-      minimize: () => void;
-      maximize: () => void;
-      close: () => void;
-      showNotification: (title: string, body: string) => void;
-    };
-  }
-}
-
 function UpcomingNotification() {
   const { data: announcements = [] } = useAnnouncements();
   const { data: schedules = [] } = useSchedules();
@@ -127,16 +116,16 @@ function UpcomingNotification() {
             >
               <Bell className="w-2.5 h-2.5 text-[#004175]" />
             </div>
-            <span className="text-[10px] font-bold text-white whitespace-nowrap">
+            <span className="text-[11px] font-bold text-white whitespace-nowrap">
               {upcoming.mode === "processing"
                 ? "Menyiapkan Jadwal"
                 : formatCountdown(upcoming.msLeft)}
             </span>
-            <div className="w-px h-3 bg-white/20" />
-            <span className="text-[10px] font-medium text-white/80 max-w-[140px] truncate">
+            <div className="w-px h-3 bg-white/30" />
+            <span className="text-[11px] font-semibold text-white/95 max-w-[160px] truncate">
               {upcoming.announcement.title}
             </span>
-            <span className="text-[9px] font-mono text-white/50">
+            <span className="text-[10px] font-mono font-bold text-[#F9BB00]">
               {format(new Date(upcoming.schedule.playTime), "HH:mm")}
             </span>
           </div>
@@ -164,10 +153,10 @@ export function TitleBar() {
       {/* Left: UGM Logo + App Name */}
       <div className="flex items-center gap-3">
         <img src="/UGM.png" alt="UGM" className="h-7 w-auto object-contain drop-shadow-sm" />
-        <div className="w-px h-5 bg-[#004175]/20" />
-        <div className="flex items-center gap-2">
+        <div className="w-px h-5 bg-[#004175]/35" />
+        <div className="flex items-center gap-2.5">
           <span className="font-display font-black text-[#004175] text-sm tracking-wide">SIMANTU</span>
-          <span className="text-[9px] font-bold text-[#004175]/50 uppercase tracking-widest hidden sm:block">
+          <span className="text-[11px] font-extrabold text-[#004175] uppercase tracking-[0.08em] hidden sm:block">
             Sistem Informasi Pengumuman Terpadu
           </span>
         </div>

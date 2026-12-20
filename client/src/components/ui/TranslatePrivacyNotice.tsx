@@ -187,41 +187,67 @@ export function TranslatePrivacyGuideModal({
 interface TranslatePrivacyNoticeProps {
   autoTranslateEnabled: boolean;
   className?: string;
+  autoOpenOnFirstUse?: boolean;
 }
 
 export function TranslatePrivacyNotice({
   autoTranslateEnabled,
   className,
+  autoOpenOnFirstUse = false,
 }: TranslatePrivacyNoticeProps) {
   const [isGuideOpen, setIsGuideOpen] = useState(false);
+
+  useEffect(() => {
+    if (!autoOpenOnFirstUse || !autoTranslateEnabled) return;
+    try {
+      const seen = localStorage.getItem(TRANSLATE_GUIDELINE_SEEN_KEY);
+      if (seen === "true") return;
+      const timer = window.setTimeout(() => {
+        setIsGuideOpen(true);
+      }, 1500);
+      return () => window.clearTimeout(timer);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [autoOpenOnFirstUse, autoTranslateEnabled]);
+
+  const handleCloseGuide = () => {
+    try {
+      localStorage.setItem(TRANSLATE_GUIDELINE_SEEN_KEY, "true");
+    } catch {
+      // Ignore storage errors
+    }
+    setIsGuideOpen(false);
+  };
 
   return (
     <>
       <div
         className={cn(
-          "rounded-xl border px-2.5 py-1.5 sm:px-3 sm:py-2 transition-colors duration-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-3",
+          "rounded-xl border px-3 py-1.5 transition-colors duration-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-3",
           autoTranslateEnabled
-            ? "bg-amber-50/85 border-amber-200/80 text-amber-900"
-            : "bg-gray-50/90 border-gray-200/80 text-gray-500",
+            ? "bg-[#f4f7fb] border-[#004175]/15 text-slate-700"
+            : "bg-slate-50 border-slate-200 text-slate-500",
           className
         )}
       >
-        <div className="flex items-start gap-2 min-w-0 text-[11px] sm:text-xs leading-snug">
-          {autoTranslateEnabled ? (
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-          ) : (
-            <ShieldCheck className="w-3.5 h-3.5 text-gray-400 shrink-0 mt-0.5" />
-          )}
-          <p className="break-words">
+        <div className="flex items-center gap-2 min-w-0 text-[11px] sm:text-xs leading-snug">
+          <ShieldCheck
+            className={cn(
+              "w-3.5 h-3.5 shrink-0",
+              autoTranslateEnabled ? "text-[#004175]" : "text-slate-400"
+            )}
+          />
+          <p className="truncate sm:whitespace-normal">
             {autoTranslateEnabled ? (
               <>
-                <span className="font-semibold text-amber-950">Peringatan:</span>{" "}
-                Gunakan fitur penerjemahan hanya untuk pengumuman publik umum. Jangan memasukkan data pribadi atau informasi yang dapat mengidentifikasi pemustaka.
+                <span className="font-bold text-[#004175]">Privasi:</span>{" "}
+                Hanya untuk pengumuman publik umum — hindari data pribadi pemustaka.
               </>
             ) : (
               <>
-                <span className="font-semibold text-gray-600">Terjemahan otomatis nonaktif.</span>{" "}
-                Untuk pengumuman beridentitas, ketik versi bahasa Inggris secara manual.
+                <span className="font-semibold text-slate-600">Terjemah otomatis nonaktif.</span>{" "}
+                Pengumuman beridentitas dapat diketik manual di kolom Inggris.
               </>
             )}
           </p>
@@ -230,12 +256,7 @@ export function TranslatePrivacyNotice({
         <button
           type="button"
           onClick={() => setIsGuideOpen(true)}
-          className={cn(
-            "inline-flex items-center gap-1 self-end sm:self-center shrink-0 rounded-lg px-2 py-1 text-[11px] font-bold transition-colors whitespace-nowrap",
-            autoTranslateEnabled
-              ? "bg-amber-100/90 text-amber-900 hover:bg-amber-200/80 border border-amber-200/90"
-              : "bg-white text-[#004175] hover:bg-blue-50 border border-gray-200"
-          )}
+          className="inline-flex items-center gap-1 self-end sm:self-center shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-bold bg-white text-[#004175] hover:bg-blue-50 border border-[#004175]/20 transition-colors whitespace-nowrap"
           title="Buka panduan penggunaan dan privasi terjemahan otomatis"
         >
           <BookOpen className="w-3 h-3 shrink-0" />
@@ -245,7 +266,7 @@ export function TranslatePrivacyNotice({
 
       <TranslatePrivacyGuideModal
         open={isGuideOpen}
-        onClose={() => setIsGuideOpen(false)}
+        onClose={handleCloseGuide}
       />
     </>
   );

@@ -143,3 +143,21 @@
 .delay-3 { animation-delay: 0.3s; }
 .delay-4 { animation-delay: 0.4s; }
 .delay-5 { animation-delay: 0.5s; }
+
+/* Smooth hover marquee for long template titles */
+@keyframes simantu-marquee {
+  0%, 12% {
+    transform: translateX(0);
+  }
+  82%, 92% {
+    transform: translateX(var(--marquee-shift, 0px));
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
+.simantu-marquee-run {
+  animation: simantu-marquee var(--marquee-duration, 6s) linear infinite;
+  will-change: transform;
+}

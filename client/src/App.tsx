@@ -68,7 +68,7 @@ function NetworkBanner() {
           className="bg-red-600 text-white flex items-center justify-center gap-2 px-4 py-1.5 text-xs font-semibold overflow-hidden shrink-0"
         >
           <WifiOff className="w-3.5 h-3.5" />
-          <span>Tidak ada koneksi internet — Fitur Text-to-Speech dan Auto-Translate tidak dapat digunakan</span>
+          <span>Tidak ada koneksi internet — Auto-Translate dan Edge TTS memerlukan internet. Siaran suara tetap dapat berjalan luring melalui Supertonic 3.</span>
         </motion.div>
       )}
     </AnimatePresence>

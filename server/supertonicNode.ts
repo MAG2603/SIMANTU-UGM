@@ -55,7 +55,10 @@ function prependDllSearchDir(dir: string): void {
 
 function prependOrtDllPath(ortBaseDir: string): void {
   if (process.platform !== "win32") return;
+  const resourcesPath = (process as any).resourcesPath || "";
   prependDllSearchDir(path.dirname(process.execPath));
+  if (resourcesPath) prependDllSearchDir(resourcesPath);
+  prependDllSearchDir(path.join(process.cwd(), "build", "win-runtime"));
   prependDllSearchDir(path.join(ortBaseDir, "bin", "napi-v6", "win32", process.arch));
 }
 
@@ -154,7 +157,18 @@ const CYRILLIC_HOMOGLYPHS: Record<string, string> = {
 
 export function sanitizeToLatinSpeech(text: string): string {
   if (!text) return "";
-  return text
+  // Hapus karakter tak terlihat (zero-width / BOM / bidi) dan normalkan tanda baca fullwidth CJK
+  const cleanedRaw = text
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "")
+    .replace(/[\u3000]/g, " ")
+    .replace(/[，、]/g, ", ")
+    .replace(/[。．]/g, ". ")
+    .replace(/[：]/g, ": ")
+    .replace(/[；]/g, "; ")
+    .replace(/[！]/g, "! ")
+    .replace(/[？]/g, "? ");
+
+  return cleanedRaw
     .split(/(\s+)/)
     .map((token) => {
       if (!token || /^\s+$/.test(token)) return token;
@@ -166,7 +180,7 @@ export function sanitizeToLatinSpeech(text: string): string {
           continue;
         }
         const cp = ch.codePointAt(0) ?? 0;
-        // Strip Cyrillic, Greek, Arabic, Hebrew, Thai, Devanagari, Hangul, CJK scripts
+        // Strip Cyrillic, Greek, Arabic, Hebrew, Thai, Devanagari, Hangul, Kana, CJK, Fullwidth & supplementary CJK scripts
         if (
           (cp >= 0x0370 && cp <= 0x052f) ||
           (cp >= 0x0530 && cp <= 0x08ff) ||
@@ -174,7 +188,10 @@ export function sanitizeToLatinSpeech(text: string): string {
           (cp >= 0x1100 && cp <= 0x11ff) ||
           (cp >= 0x2e80 && cp <= 0x9fff) ||
           (cp >= 0xac00 && cp <= 0xd7af) ||
-          (cp >= 0xf900 && cp <= 0xfaff)
+          (cp >= 0xf900 && cp <= 0xfaff) ||
+          (cp >= 0xfe30 && cp <= 0xfe4f) ||
+          (cp >= 0xff00 && cp <= 0xffef) ||
+          cp >= 0x20000
         ) {
           droppedForeign = true;
         } else {
@@ -320,21 +337,19 @@ export function normalizeSpeechText(text: string, lang: "id" | "en" = "id"): str
         `${formatTimeWordsEn(parseInt(h1, 10), parseInt(m1, 10), p1)} to ${formatTimeWordsEn(parseInt(h2, 10), parseInt(m2, 10), p2)}`
     );
     res = res.replace(
-      /\b([0-1]?[0-9])[:.]([0-5][0-9])\s*(AM|PM|a\.m\.|p\.m\.|am|pm)(?:\s*(WIB|WITA|WIT))?\b/gi,
-      (_m, h, mn, p, tz) =>
-        `${formatTimeWordsEn(parseInt(h, 10), parseInt(mn, 10), p)}${tz && /wib/i.test(tz) ? ", W I B" : ""}`
+      /\b([0-1]?[0-9])[:.]([0-5][0-9])\s*(AM|PM|a\.m\.|p\.m\.|am|pm)(?:\s*(?:WIB|WITA|WIT))?\b/gi,
+      (_m, h, mn, p) => formatTimeWordsEn(parseInt(h, 10), parseInt(mn, 10), p)
     );
     res = res.replace(
-      /\b([0-1]?[0-9])\s*(AM|PM|a\.m\.|p\.m\.|am|pm)(?:\s*(WIB|WITA|WIT))?\b/gi,
-      (_m, h, p, tz) =>
-        `${formatTimeWordsEn(parseInt(h, 10), 0, p)}${tz && /wib/i.test(tz) ? ", W I B" : ""}`
+      /\b([0-1]?[0-9])\s*(AM|PM|a\.m\.|p\.m\.|am|pm)(?:\s*(?:WIB|WITA|WIT))?\b/gi,
+      (_m, h, p) => formatTimeWordsEn(parseInt(h, 10), 0, p)
     );
     res = res.replace(
-      /\b([01]?[0-9]|2[0-3])[:.]([0-5][0-9])\s*(WIB|WITA|WIT)\b/gi,
-      (_m, h, mn) => `${formatTimeWordsEn(parseInt(h, 10), parseInt(mn, 10))}, W I B`
+      /\b([01]?[0-9]|2[0-3])[:.]([0-5][0-9])\s*(?:WIB|WITA|WIT)\b/gi,
+      (_m, h, mn) => formatTimeWordsEn(parseInt(h, 10), parseInt(mn, 10))
     );
     res = res.replace(
-      /\b(?:at\s+)?([01]?[0-9]|2[0-3])[:.]([0-5][0-9])\b/g,
+      /\b(?:at\s+)?([01]?[0-9]|2[0-3]):([0-5][0-9])\b/g,
       (_m, h, mn) => formatTimeWordsEn(parseInt(h, 10), parseInt(mn, 10))
     );
     const ordinals: Record<number, string> = {
@@ -344,13 +359,13 @@ export function normalizeSpeechText(text: string, lang: "id" | "en" = "id"): str
     res = res.replace(/\b([1-9]|10)(st|nd|rd|th)\b/gi, (m, num) => ordinals[parseInt(num, 10)] || m);
     res = res.replace(/\bUGM\b/gi, "U G M");
     res = res.replace(/\bETD\b/gi, "E T D");
-    res = res.replace(/\bWIB\b/gi, "W I B");
+    res = res.replace(/\s*\b(?:WIB|WITA|WIT)\b/gi, "");
     res = res.replace(/\bL1\b/gi, "Level One");
     res = res.replace(/\bL2\b/gi, "Level Two");
     res = res.replace(/\bL3\b/gi, "Level Three");
     res = res.replace(/\bL4\b/gi, "Level Four");
     res = res.replace(/\bL5\b/gi, "Level Five");
-    return res;
+    return res.replace(/\s{2,}/g, " ").trim();
   }
 
   let res = text;

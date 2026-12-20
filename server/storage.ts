@@ -198,6 +198,8 @@ export class JsonFileStorage implements IStorage {
   async deleteAnnouncement(id: number): Promise<void> {
     const data = loadData();
     data.announcements = data.announcements.filter((a) => a.id !== id);
+    // Clean up any schedules linked to the deleted announcement to prevent orphan entries
+    data.schedules = data.schedules.filter((s) => s.announcementId !== id);
     saveData(data);
   }
 
@@ -211,9 +213,13 @@ export class JsonFileStorage implements IStorage {
     // and deduplicate identical active schedules (same announcementId, HH:mm, recurring, daysOfWeek)
     const now = Date.now();
     const TWENTY_FOUR_HOURS = 24 * 60 * 60 * 1000;
+    const validAnnouncementIds = new Set(data.announcements.map((a) => a.id));
     const before = data.schedules.length;
     const seenKeys = new Set<string>();
     data.schedules = data.schedules.filter((s) => {
+      if (!validAnnouncementIds.has(s.announcementId)) {
+        return false;
+      }
       if (s.status === "Done" && !s.recurring) {
         const playTime = new Date(s.playTime).getTime();
         if ((now - playTime) >= TWENTY_FOUR_HOURS) return false;

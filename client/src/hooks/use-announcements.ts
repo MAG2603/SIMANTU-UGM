@@ -48,6 +48,7 @@ export function useCreateAnnouncement() {
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ANNOUNCEMENTS_QUERY_KEY, refetchType: "all" });
+      queryClient.invalidateQueries({ queryKey: [api.schedules.list.path], refetchType: "all" });
     },
   });
 }
@@ -97,6 +98,7 @@ export function useUpdateAnnouncement() {
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ANNOUNCEMENTS_QUERY_KEY, refetchType: "all" });
+      queryClient.invalidateQueries({ queryKey: [api.schedules.list.path], refetchType: "all" });
     },
   });
 }
@@ -131,6 +133,7 @@ export function useDeleteAnnouncement() {
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ANNOUNCEMENTS_QUERY_KEY, refetchType: "all" });
+      queryClient.invalidateQueries({ queryKey: [api.schedules.list.path], refetchType: "all" });
     },
   });
 }
