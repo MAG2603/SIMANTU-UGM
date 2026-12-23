@@ -15,6 +15,11 @@ import { TranslatePrivacyNotice } from "@/components/ui/TranslatePrivacyNotice";
 import { APP_VERSION } from "../lib/appVersion";
 import { useToast } from "@/hooks/use-toast";
 import { saveMusicTrack, processAudioFile, clearAllMusicTracks, MusicTrack } from "@/lib/musicStorage";
+import { AnnouncementCategory, buildStandardTitle, parseAnnouncementTitle } from "@/lib/announcementTitle";
+import { AnnouncementTitleDisplay, CategoryBadge, StructuredTitleFields } from "@/components/ui/AnnouncementTitleBadge";
+import { UgmSelect } from "@/components/ui/UgmSelect";
+import { TourTriggerButton } from "@/components/ui/GuidedTour";
+import { RichTooltip } from "@/components/ui/RichTooltip";
 
 // ==================== LIBRARY PAGE (CRUD Templates — Table) ====================
 
@@ -52,7 +57,15 @@ export default function LibraryPage() {
 
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
-  const [form, setForm] = useState({ title: "", contentId: "", contentEn: "", voiceId: "Pria", voiceEn: "Pria" });
+  const [editingLegacyTitle, setEditingLegacyTitle] = useState(false);
+  const [form, setForm] = useState<{
+    category: AnnouncementCategory | "";
+    detail: string;
+    contentId: string;
+    contentEn: string;
+    voiceId: string;
+    voiceEn: string;
+  }>({ category: "", detail: "", contentId: "", contentEn: "", voiceId: "Pria", voiceEn: "Pria" });
   const [formConflict, setFormConflict] = useState<{ existing: any; reason: string } | null>(null);
   const [deleteAnnId, setDeleteAnnId] = useState<number | null>(null);
 
@@ -165,7 +178,8 @@ export default function LibraryPage() {
 
   const openCreate = () => {
     setEditingId(null);
-    setForm({ title: "", contentId: "", contentEn: "", voiceId: "Pria", voiceEn: "Pria" });
+    setEditingLegacyTitle(false);
+    setForm({ category: "", detail: "", contentId: "", contentEn: "", voiceId: "Pria", voiceEn: "Pria" });
     isUserEditingLibIdRef.current = false;
     lastTranslatedLibRef.current = "";  // Reset translate tracking for new form
     setIsLibEnDraft(false);
@@ -175,7 +189,16 @@ export default function LibraryPage() {
   const openEdit = (ann: typeof announcements[0]) => {
     setEditingId(ann.id);
     const voiceParts = (ann.voice || "Pria").split("/");
-    setForm({ title: ann.title, contentId: ann.contentId, contentEn: ann.contentEn, voiceId: voiceParts[0], voiceEn: voiceParts[1] || voiceParts[0] });
+    const parsed = parseAnnouncementTitle(ann.title);
+    setEditingLegacyTitle(parsed.isLegacy);
+    setForm({
+      category: parsed.category,
+      detail: parsed.detail,
+      contentId: ann.contentId,
+      contentEn: ann.contentEn,
+      voiceId: voiceParts[0],
+      voiceEn: voiceParts[1] || voiceParts[0],
+    });
     isUserEditingLibIdRef.current = false;
     lastTranslatedLibRef.current = ann.contentId.trim();  // Prevent auto-translate from overwriting existing English text
     setIsLibEnDraft(false);
@@ -206,8 +229,15 @@ export default function LibraryPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedTitle = form.title.trim();
-    if (!trimmedTitle) return;
+    const trimmedTitle = buildStandardTitle(form.category, form.detail);
+    if (!form.category || !trimmedTitle) {
+      toast({
+        title: "Lengkapi Kategori & Keterangan",
+        description: "Pilih kategori pengumuman dan isi keterangan singkat terlebih dahulu.",
+        variant: "destructive",
+      });
+      return;
+    }
 
     const titleLower = trimmedTitle.toLowerCase();
     const contentLower = form.contentId.trim().toLowerCase();
@@ -249,7 +279,8 @@ export default function LibraryPage() {
 
   const executeFormConflictStrategy = async (strategy: 'overwrite' | 'keep-both') => {
     if (!formConflict) return;
-    const trimmedTitle = form.title.trim();
+    const trimmedTitle = buildStandardTitle(form.category, form.detail);
+    if (!trimmedTitle) return;
     const { existing } = formConflict;
 
     try {
@@ -681,27 +712,29 @@ export default function LibraryPage() {
           <header className="min-h-[76px] sm:min-h-[80px] flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-4 sm:px-6 lg:px-8 py-3.5 border-b-2 border-[#004175]/15 bg-white shadow-xs shrink-0 relative z-10">
             <div className="min-w-0">
               <h1 className="font-display text-xl sm:text-2xl font-black text-[#004175] tracking-tight leading-tight truncate">Pustaka Pengumuman</h1>
-              <p className="text-xs sm:text-sm text-gray-600 font-medium hidden sm:block truncate mt-0.5">Kelola template siaran dwibahasa dan koleksi musik pengiring jam tutup</p>
+              <p className="text-xs sm:text-sm text-gray-600 font-medium hidden sm:block truncate mt-0.5">Kelola template pengumuman dan musik penutup</p>
             </div>
 
             {activeTab === 'templates' ? (
-              <div className="flex w-full sm:w-auto items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
-                <button
-                  onClick={handleExport}
-                  disabled={announcements.length === 0}
-                  className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  title="Ekspor semua template ke berkas JSON"
-                >
-                  <Download className="w-4 h-4 shrink-0" /> Ekspor
-                </button>
-                <button
-                  onClick={() => importInputRef.current?.click()}
-                  disabled={isImporting}
-                  className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  title="Impor template dari berkas JSON"
-                >
-                  <Upload className="w-4 h-4 shrink-0" /> {isImporting ? "Mengimpor..." : "Impor"}
-                </button>
+              <div className="flex w-full sm:w-auto items-center gap-1.5 flex-wrap sm:flex-nowrap shrink-0">
+                <div data-tour="library-import-export" className="flex items-center gap-1.5">
+                  <button
+                    onClick={handleExport}
+                    disabled={announcements.length === 0}
+                    className="flex items-center gap-1.5 px-2.5 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    title="Ekspor semua template ke berkas JSON"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" /> Ekspor
+                  </button>
+                  <button
+                    onClick={() => importInputRef.current?.click()}
+                    disabled={isImporting}
+                    className="flex items-center gap-1.5 px-2.5 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    title="Impor template dari berkas JSON"
+                  >
+                    <Upload className="w-3.5 h-3.5 shrink-0" /> {isImporting ? "Mengimpor..." : "Impor"}
+                  </button>
+                </div>
                 <input
                   ref={importInputRef}
                   type="file"
@@ -710,30 +743,34 @@ export default function LibraryPage() {
                   onChange={handleImport}
                 />
                 <button
+                  data-tour="library-add-btn"
                   onClick={openCreate}
-                  className="flex items-center justify-center gap-1.5 px-4 py-2 bg-[#004175] text-white rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-[#003159] transition-colors shadow-md shadow-[#004175]/20"
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 bg-[#004175] text-white rounded-xl font-bold text-xs whitespace-nowrap hover:bg-[#003159] transition-colors shadow-md shadow-[#004175]/20"
                 >
-                  <Plus className="w-4 h-4 shrink-0" /> Buat Template
+                  <Plus className="w-3.5 h-3.5 shrink-0" /> Buat Template
                 </button>
+                <TourTriggerButton page="library" />
               </div>
             ) : (
-              <div className="flex w-full sm:w-auto items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
-                <button
-                  onClick={handleExportMusic}
-                  disabled={musicTracks.length === 0}
-                  className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  title="Ekspor semua lagu penutup ke berkas JSON"
-                >
-                  <Download className="w-4 h-4 shrink-0" /> Ekspor
-                </button>
-                <button
-                  onClick={() => musicImportInputRef.current?.click()}
-                  disabled={isImporting}
-                  className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  title="Impor koleksi lagu dari berkas JSON"
-                >
-                  <Upload className="w-4 h-4 shrink-0" /> {isImporting ? "Mengimpor..." : "Impor"}
-                </button>
+              <div className="flex w-full sm:w-auto items-center gap-1.5 flex-wrap sm:flex-nowrap shrink-0">
+                <div data-tour="library-import-export" className="flex items-center gap-1.5">
+                  <button
+                    onClick={handleExportMusic}
+                    disabled={musicTracks.length === 0}
+                    className="flex items-center gap-1.5 px-2.5 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    title="Ekspor semua lagu penutup ke berkas JSON"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" /> Ekspor
+                  </button>
+                  <button
+                    onClick={() => musicImportInputRef.current?.click()}
+                    disabled={isImporting}
+                    className="flex items-center gap-1.5 px-2.5 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    title="Impor koleksi lagu dari berkas JSON"
+                  >
+                    <Upload className="w-3.5 h-3.5 shrink-0" /> {isImporting ? "Mengimpor..." : "Impor"}
+                  </button>
+                </div>
                 <input
                   ref={musicImportInputRef}
                   type="file"
@@ -766,12 +803,14 @@ export default function LibraryPage() {
                   }}
                 />
                 <button
+                  data-tour="library-add-btn"
                   onClick={() => musicInputRef.current?.click()}
                   title="Unggah berkas audio lagu penutup (MP3/WAV, maks. 25 MB)"
                   className="flex items-center justify-center gap-1.5 px-4 py-2 bg-[#004175] text-white rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-[#003159] transition-colors shadow-md shadow-[#004175]/20"
                 >
                   <Plus className="w-4 h-4 shrink-0" /> Unggah Lagu
                 </button>
+                <TourTriggerButton page="library" />
               </div>
             )}
           </header>
@@ -779,7 +818,7 @@ export default function LibraryPage() {
           <div className="flex-1 overflow-y-auto p-4 sm:p-5 lg:p-6 relative z-10 styled-scrollbar">
             <div className="w-full space-y-5">
               {/* Segmented Pill Tabs */}
-              <div className="flex flex-wrap items-center gap-1 p-1 bg-white rounded-xl w-full sm:w-fit border-2 border-[#004175]/20 shadow-xs">
+              <div data-tour="library-tabs" className="flex flex-wrap items-center gap-1 p-1 bg-white rounded-xl w-full sm:w-fit border-2 border-[#004175]/20 shadow-xs">
                 <button
                   onClick={() => setActiveTab('templates')}
                   className={`flex-1 sm:flex-initial justify-center px-3.5 sm:px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-2 ${
@@ -991,14 +1030,14 @@ export default function LibraryPage() {
               ) : (
                 <>
                   {/* Search & Filter Bar for Library Templates */}
-                  <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white p-3 rounded-2xl border-2 border-[#004175]/20 shadow-sm">
+                  <div data-tour="library-search" className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white p-3 rounded-2xl border-2 border-[#004175]/20 shadow-sm">
                     <div className="relative flex-1">
                       <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#004175]/65 pointer-events-none" />
                       <input
                         type="text"
                         value={templateSearch}
                         onChange={(e) => setTemplateSearch(e.target.value)}
-                        placeholder="Cari judul atau isi template pengumuman..."
+                        placeholder="Cari kategori, judul, atau isi..."
                         aria-label="Cari template di pustaka"
                         className="w-full pl-9 pr-9 py-2 rounded-xl bg-gray-50 border border-gray-300 text-sm font-medium text-gray-800 placeholder:text-gray-500 focus:outline-none focus:bg-white focus:border-[#004175] focus:ring-4 focus:ring-[#004175]/10 transition-all"
                       />
@@ -1050,6 +1089,7 @@ export default function LibraryPage() {
                     </div>
                   ) : (
                     <>
+                  <div data-tour="library-table">
                   <div className="space-y-3 sm:grid sm:grid-cols-2 sm:gap-3 sm:space-y-0 lg:hidden">
                     {filteredTemplates.map((ann) => {
                       const parts = (ann.voice || "Pria").split("/");
@@ -1060,7 +1100,12 @@ export default function LibraryPage() {
                         <article key={ann.id} className="flex h-full flex-col rounded-2xl border-2 border-[#004175]/20 border-l-4 border-l-[#004175] bg-white p-4 shadow-md shadow-[#004175]/8">
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0 flex-1">
-                              <p className="line-clamp-2 break-words text-sm font-bold text-[#004175]" title={ann.title}>{ann.title}</p>
+                              <AnnouncementTitleDisplay
+                                title={ann.title}
+                                showLegacyBadge
+                                layout="stack"
+                                textClassName="line-clamp-2 break-words text-sm font-bold text-[#004175]"
+                              />
                             </div>
                             <button
                               onClick={() => updateAnnouncement.mutate({ id: ann.id, isFavorite: !ann.isFavorite })}
@@ -1117,38 +1162,43 @@ export default function LibraryPage() {
                   </div>
 
                   <div className="hidden overflow-x-auto rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] bg-white shadow-md shadow-[#004175]/8 lg:block">
-                    <table className="w-full min-w-[740px] table-fixed border-collapse text-left">
+                    <table className="w-full table-fixed border-collapse text-left">
                       <colgroup>
-                        <col className="w-12" />
-                        <col className="w-[24%]" />
+                        <col className="w-10" />
+                        <col className="w-[29%]" />
                         <col />
                         <col />
-                        <col className="w-[104px]" />
-                        <col className="w-[96px]" />
+                        <col className="w-[78px]" />
+                        <col className="w-[88px]" />
                       </colgroup>
                       <thead>
                         <tr className="border-b-2 border-[#004175]/15 bg-[#eef3f8]">
-                          <th className="px-2 py-3.5 text-center text-xs font-extrabold uppercase tracking-wider text-[#004175]">No</th>
-                          <th className="px-3.5 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]">Judul</th>
-                          <th className="px-3.5 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]">Teks Indonesia</th>
-                          <th className="px-3.5 py-3.5 text-xs font-extrabold uppercase tracking-wider text-[#004175]">Teks Inggris</th>
-                          <th className="px-2.5 py-3.5 text-center text-xs font-extrabold uppercase tracking-wider text-[#004175]">Suara</th>
-                          <th className="px-2.5 py-3.5 text-center text-xs font-extrabold uppercase tracking-wider text-[#004175]">Aksi</th>
+                          <th className="px-2 py-3 text-center text-[11px] font-extrabold uppercase tracking-wider text-[#004175]">No</th>
+                          <th className="px-3 py-3 text-[11px] font-extrabold uppercase tracking-wider text-[#004175]">Judul</th>
+                          <th className="px-3 py-3 text-[11px] font-extrabold uppercase tracking-wider text-[#004175]">Teks Indonesia</th>
+                          <th className="px-3 py-3 text-[11px] font-extrabold uppercase tracking-wider text-[#004175]">Teks Inggris</th>
+                          <th className="px-2 py-3 text-center text-[11px] font-extrabold uppercase tracking-wider text-[#004175]">Suara</th>
+                          <th className="px-2 py-3 text-center text-[11px] font-extrabold uppercase tracking-wider text-[#004175]">Aksi</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200/90">
                         {filteredTemplates.map((ann, idx) => (
                           <tr key={ann.id} className="group align-middle transition-colors even:bg-slate-50/50 hover:bg-blue-50/45">
-                            <td className="px-2 py-3.5 text-center font-mono text-xs font-bold text-gray-600">
+                            <td className="px-2 py-3 text-center font-mono text-xs font-bold text-gray-600">
                               {idx + 1}
                             </td>
-                            <td className="px-3.5 py-3.5">
-                              <div className="flex items-start gap-1.5 min-w-0">
-                                {ann.isFavorite && (
-                                  <Star className="mt-0.5 h-3.5 w-3.5 shrink-0 fill-[#F9BB00] text-[#b58500]" aria-label="Favorit" />
-                                )}
-                                <p className="line-clamp-2 break-words text-sm font-bold leading-snug text-[#004175]" title={ann.title}>{ann.title}</p>
-                              </div>
+                            <td className="px-3 py-3">
+                              <AnnouncementTitleDisplay
+                                title={ann.title}
+                                showLegacyBadge
+                                badgeExtra={
+                                  ann.isFavorite ? (
+                                    <Star className="h-3.5 w-3.5 shrink-0 fill-[#F9BB00] text-[#b58500]" aria-label="Favorit" />
+                                  ) : undefined
+                                }
+                                layout="stack"
+                                textClassName="line-clamp-2 break-words text-[13px] font-bold leading-snug text-[#004175]"
+                              />
                             </td>
                             <td className="px-3.5 py-3.5">
                               <p className="line-clamp-2 break-words text-xs sm:text-[13px] leading-relaxed text-gray-700" title={ann.contentId || undefined}>{ann.contentId || '—'}</p>
@@ -1224,6 +1274,7 @@ export default function LibraryPage() {
                       </tbody>
                     </table>
                   </div>
+                  </div>
                     </>
                   )}
                 </>
@@ -1241,27 +1292,36 @@ export default function LibraryPage() {
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
               className="absolute inset-0 bg-gray-900/40 backdrop-blur-sm" onClick={() => setShowForm(false)} />
-            <motion.div initial={{ opacity: 0, scale: 0.95, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              className="relative w-full max-w-6xl max-h-[92vh] bg-white rounded-2xl shadow-2xl p-6 overflow-hidden flex flex-col"
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label={editingId ? "Edit Template" : "Buat Template Baru"}
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="relative w-full max-w-4xl max-h-[90vh] bg-white rounded-2xl shadow-2xl overflow-hidden flex flex-col"
             >
-              <div className="flex items-start sm:items-center justify-between gap-3 mb-6">
-                <h3 className="font-display text-2xl font-bold text-[#004175]">
+              <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-gray-100 shrink-0">
+                <h3 className="font-display text-xl sm:text-2xl font-bold text-[#004175]">
                   {editingId ? 'Edit Template' : 'Buat Template Baru'}
                 </h3>
                 <button onClick={() => setShowForm(false)} title="Tutup form" className="p-2 hover:bg-gray-100 rounded-lg transition-colors">
                   <X className="w-5 h-5 text-gray-400" />
                 </button>
               </div>
-              <form onSubmit={handleSubmit} className="space-y-4 overflow-y-auto pr-1 styled-scrollbar">
-                <div>
-                  <label className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5 block">Judul</label>
-                  <input type="text" required autoFocus value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))}
-                    placeholder="contoh: Sapaan Pagi"
-                    className="w-full px-4 py-3 rounded-xl bg-gray-50 border border-gray-200 text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#004175]/20 transition-all" />
-                </div>
-                <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+              <form id="library-template-form" onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4 styled-scrollbar">
+                <StructuredTitleFields
+                  category={form.category}
+                  detail={form.detail}
+                  onCategoryChange={(cat) => setForm((f) => ({ ...f, category: cat }))}
+                  onDetailChange={(detail) => setForm((f) => ({ ...f, detail }))}
+                  isLegacyEdit={editingLegacyTitle}
+                  autoFocusDetail={!editingId}
+                />
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <div className="flex items-center justify-between mb-1.5">
+                    <div className="flex items-center justify-between gap-2 mb-1.5 min-h-[30px]">
                       <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">Teks Indonesia</label>
                       <button
                         type="button"
@@ -1276,10 +1336,10 @@ export default function LibraryPage() {
                     </div>
                     <textarea value={form.contentId} onChange={e => { isUserEditingLibIdRef.current = true; setForm(f => ({ ...f, contentId: e.target.value })); }}
                       placeholder="Masukkan teks bahasa Indonesia..."
-                      className="w-full min-h-[220px] px-4 py-3 rounded-xl bg-gray-50 border border-gray-200 text-gray-800 resize-y focus:outline-none focus:ring-2 focus:ring-[#004175]/20 transition-all" />
+                      className="w-full min-h-[150px] px-4 py-3 rounded-xl bg-gray-50 border border-gray-200 text-sm text-gray-800 resize-y focus:outline-none focus:ring-2 focus:ring-[#004175]/20 transition-all" />
                   </div>
                   <div>
-                    <div className="flex items-center justify-between gap-2 mb-1.5 min-h-[28px] flex-wrap">
+                    <div className="flex items-center justify-between gap-2 mb-1.5 min-h-[30px] flex-wrap">
                       <label className="text-xs font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1.5 flex-wrap">
                         <span>Teks English</span>
                         {isTranslatingLib && (
@@ -1289,7 +1349,7 @@ export default function LibraryPage() {
                         )}
                         {!isTranslatingLib && isLibEnDraft && form.contentEn.trim() && (
                           <span className="bg-amber-50 border border-amber-200 text-amber-800 px-2 py-0.5 rounded text-[10px] font-semibold normal-case">
-                            Draf Terjemahan — Periksa sebelum disimpan
+                            Draf Terjemahan
                           </span>
                         )}
                       </label>
@@ -1308,63 +1368,66 @@ export default function LibraryPage() {
                     </div>
                     <textarea value={form.contentEn} onChange={e => { isUserEditingLibIdRef.current = false; setIsLibEnDraft(false); setForm(f => ({ ...f, contentEn: e.target.value })); }}
                       placeholder="Enter English text..."
-                      className="w-full min-h-[220px] px-4 py-3 rounded-xl bg-gray-50 border border-gray-200 text-gray-800 resize-y focus:outline-none focus:ring-2 focus:ring-[#004175]/20 transition-all" />
+                      className="w-full min-h-[150px] px-4 py-3 rounded-xl bg-gray-50 border border-gray-200 text-sm text-gray-800 resize-y focus:outline-none focus:ring-2 focus:ring-[#004175]/20 transition-all" />
                   </div>
                 </div>
                 <TranslatePrivacyNotice autoTranslateEnabled={autoTranslateEnabled} />
-                <div>
-                  <label className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5 block">Suara Indonesia</label>
-                  <div className="flex bg-gray-100 rounded-xl p-1 gap-0.5">
-                    {["Pria", "Wanita"].map((v) => (
-                      <label
-                        key={v}
-                        className={`flex-1 px-5 py-2.5 rounded-lg text-sm font-bold transition-all duration-300 cursor-pointer text-center ${
-                          form.voiceId === v
-                            ? 'bg-[#004175] text-white shadow-md shadow-[#004175]/20'
-                            : 'text-gray-500 hover:text-gray-700 hover:bg-gray-200/60'
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name="form-voice-id"
-                          value={v}
-                          checked={form.voiceId === v}
-                          onChange={() => setForm(f => ({ ...f, voiceId: v }))}
-                          className="sr-only"
-                        />
-                        {v}
-                      </label>
-                    ))}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5 block">Suara Indonesia</label>
+                    <div className="flex bg-gray-100 rounded-xl p-1 gap-1">
+                      {["Pria", "Wanita"].map((v) => (
+                        <label
+                          key={v}
+                          className={`flex-1 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all duration-300 cursor-pointer text-center ${
+                            form.voiceId === v
+                              ? 'bg-[#004175] text-white shadow-sm'
+                              : 'text-gray-600 hover:text-gray-800 hover:bg-gray-200/60'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="form-voice-id"
+                            value={v}
+                            checked={form.voiceId === v}
+                            onChange={() => setForm(f => ({ ...f, voiceId: v }))}
+                            className="sr-only"
+                          />
+                          {v}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5 block">Suara English</label>
+                    <div className="flex bg-gray-100 rounded-xl p-1 gap-1">
+                      {["Pria", "Wanita"].map((v) => (
+                        <label
+                          key={v}
+                          className={`flex-1 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all duration-300 cursor-pointer text-center ${
+                            form.voiceEn === v
+                              ? 'bg-[#004175] text-white shadow-sm'
+                              : 'text-gray-600 hover:text-gray-800 hover:bg-gray-200/60'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="form-voice-en"
+                            value={v}
+                            checked={form.voiceEn === v}
+                            onChange={() => setForm(f => ({ ...f, voiceEn: v }))}
+                            className="sr-only"
+                          />
+                          {v}
+                        </label>
+                      ))}
+                    </div>
                   </div>
                 </div>
-                <div>
-                  <label className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5 block">Suara English</label>
-                  <div className="flex bg-gray-100 rounded-xl p-1 gap-0.5">
-                    {["Pria", "Wanita"].map((v) => (
-                      <label
-                        key={v}
-                        className={`flex-1 px-5 py-2.5 rounded-lg text-sm font-bold transition-all duration-300 cursor-pointer text-center ${
-                          form.voiceEn === v
-                            ? 'bg-[#004175] text-white shadow-md shadow-[#004175]/20'
-                            : 'text-gray-500 hover:text-gray-700 hover:bg-gray-200/60'
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name="form-voice-en"
-                          value={v}
-                          checked={form.voiceEn === v}
-                          onChange={() => setForm(f => ({ ...f, voiceEn: v }))}
-                          className="sr-only"
-                        />
-                        {v}
-                      </label>
-                    ))}
-                  </div>
                 </div>
-                <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3 pt-2">
-                  <button type="button" onClick={() => setShowForm(false)} className="w-full sm:w-auto px-5 py-2.5 rounded-xl font-semibold text-gray-500 hover:bg-gray-100 transition-colors">Batal</button>
-                  <button type="submit" disabled={createAnnouncement.isPending || updateAnnouncement.isPending}
+                <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3 px-6 py-4 border-t border-gray-100 bg-gray-50/70 shrink-0">
+                  <button type="button" onClick={() => setShowForm(false)} className="w-full sm:w-auto px-5 py-2.5 rounded-xl font-semibold text-gray-600 hover:bg-gray-200/70 transition-colors">Batal</button>
+                  <button type="submit" disabled={!form.category || !form.detail.trim() || createAnnouncement.isPending || updateAnnouncement.isPending}
                     className="flex w-full sm:w-auto items-center justify-center gap-2 px-6 py-2.5 rounded-xl font-semibold bg-[#004175] text-white shadow-lg shadow-[#004175]/20 hover:bg-[#003159] disabled:opacity-50 transition-all">
                     <Save className="w-4 h-4" /> {editingId ? 'Simpan' : 'Buat'}
                   </button>
@@ -2445,25 +2508,27 @@ export function SchedulerPage() {
           <header className="min-h-[76px] sm:min-h-[80px] flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-4 sm:px-6 lg:px-8 py-3.5 border-b-2 border-[#004175]/15 bg-white shadow-xs shrink-0 relative z-10">
             <div className="min-w-0">
               <h1 className="font-display text-xl sm:text-2xl font-black text-[#004175] tracking-tight leading-tight truncate">Jadwal Siaran Harian</h1>
-              <p className="text-xs sm:text-sm text-gray-600 font-medium hidden sm:block truncate mt-0.5">Atur jadwal pemutaran otomatis harian, mingguan, dan musik penutup layanan</p>
+              <p className="text-xs sm:text-sm text-gray-600 font-medium hidden sm:block truncate mt-0.5">Atur jadwal siaran otomatis dan musik penutup</p>
             </div>
-            <div className="flex w-full sm:w-auto items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
-              <button
-                onClick={handleExportSchedules}
-                disabled={schedules.length === 0}
-                className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Ekspor semua jadwal siaran ke berkas JSON"
-              >
-                <Download className="w-4 h-4 shrink-0" /> Ekspor
-              </button>
-              <button
-                onClick={() => scheduleImportInputRef.current?.click()}
-                disabled={isImportingSchedules}
-                className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Impor jadwal siaran dari berkas JSON"
-              >
-                <Upload className="w-4 h-4 shrink-0" /> {isImportingSchedules ? "Mengimpor..." : "Impor"}
-              </button>
+            <div className="flex w-full sm:w-auto items-center gap-1.5 flex-wrap sm:flex-nowrap shrink-0">
+              <div data-tour="scheduler-import-export" className="flex items-center gap-1.5">
+                <button
+                  onClick={handleExportSchedules}
+                  disabled={schedules.length === 0}
+                  className="flex items-center gap-1.5 px-2.5 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="Ekspor semua jadwal siaran ke berkas JSON"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" /> Ekspor
+                </button>
+                <button
+                  onClick={() => scheduleImportInputRef.current?.click()}
+                  disabled={isImportingSchedules}
+                  className="flex items-center gap-1.5 px-2.5 py-2 bg-white border border-gray-300 text-gray-700 rounded-xl font-bold text-xs whitespace-nowrap hover:bg-gray-100 hover:border-gray-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="Impor jadwal siaran dari berkas JSON"
+                >
+                  <Upload className="w-3.5 h-3.5 shrink-0" /> {isImportingSchedules ? "Mengimpor..." : "Impor"}
+                </button>
+              </div>
               <input
                 ref={scheduleImportInputRef}
                 type="file"
@@ -2472,38 +2537,40 @@ export function SchedulerPage() {
                 onChange={handleImportSchedules}
               />
               <button
+                data-tour="scheduler-add-btn"
                 onClick={openCreate}
                 disabled={announcements.length === 0}
-                className="flex flex-1 sm:flex-initial items-center justify-center gap-1.5 px-4 py-2 bg-[#004175] text-white rounded-xl font-bold text-xs sm:text-sm whitespace-nowrap hover:bg-[#003159] transition-colors shadow-md shadow-[#004175]/20 disabled:opacity-50"
+                className="flex flex-1 sm:flex-initial items-center justify-center gap-1.5 px-3 py-2 bg-[#004175] text-white rounded-xl font-bold text-xs whitespace-nowrap hover:bg-[#003159] transition-colors shadow-md shadow-[#004175]/20 disabled:opacity-50"
               >
-                <Plus className="w-4 h-4 shrink-0" /> Tambah Jadwal
+                <Plus className="w-3.5 h-3.5 shrink-0" /> Tambah Jadwal
               </button>
+              <TourTriggerButton page="scheduler" />
             </div>
           </header>
 
           <div className="flex-1 overflow-y-auto p-4 sm:p-5 lg:p-6 relative z-10 styled-scrollbar">
             <div className="w-full space-y-5 sm:space-y-6">
               {/* Stats */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+              <div data-tour="scheduler-stats" className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {[
                   { icon: Clock, label: "Total Jadwal", val: `${schedules.length}`, color: "blue" },
-                  { icon: ListTodo, label: "Menunggu Hari Ini", val: `${waitingCount}`, color: "yellow" },
-                  { icon: CheckCircle2, label: "Selesai Hari Ini", val: `${doneTodayCount}`, color: "green" },
+                  { icon: ListTodo, label: "Menunggu", val: `${waitingCount}`, color: "yellow" },
+                  { icon: CheckCircle2, label: "Selesai", val: `${doneTodayCount}`, color: "green" },
                 ].map((stat, i) => (
-                  <div key={i} className="group bg-white p-4 sm:p-5 rounded-2xl border-2 border-[#004175]/20 shadow-md shadow-[#004175]/8 hover:border-[#004175]/45 transition-all duration-300 flex items-center gap-4">
-                    <div className={`p-3 sm:p-3.5 rounded-2xl transition-colors duration-300 shrink-0 ${stat.color === 'blue' ? 'bg-blue-50 text-[#004175]' : stat.color === 'yellow' ? 'bg-[#F9BB00]/20 text-[#8a6600]' : 'bg-green-50 text-green-700'}`}>
-                      <stat.icon className="w-5 h-5 sm:w-6 sm:h-6" />
+                  <div key={i} className="group bg-white p-3.5 sm:p-4 rounded-2xl border-2 border-[#004175]/20 shadow-md shadow-[#004175]/8 hover:border-[#004175]/45 transition-all duration-300 flex items-center gap-3">
+                    <div className={`p-2.5 sm:p-3 rounded-xl transition-colors duration-300 shrink-0 ${stat.color === 'blue' ? 'bg-blue-50 text-[#004175]' : stat.color === 'yellow' ? 'bg-[#F9BB00]/20 text-[#8a6600]' : 'bg-green-50 text-green-700'}`}>
+                      <stat.icon className="w-5 h-5" />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-xs text-gray-600 font-bold uppercase tracking-wide mb-0.5 truncate">{stat.label}</p>
-                      <p className="text-xl sm:text-2xl font-black text-[#004175]">{stat.val}</p>
+                      <p className="text-[11px] text-gray-600 font-extrabold uppercase tracking-wide mb-0.5 truncate">{stat.label}</p>
+                      <p className="text-xl sm:text-2xl font-black text-[#004175] leading-tight">{stat.val}</p>
                     </div>
                   </div>
                 ))}
               </div>
 
               {/* Schedule List (Daftar Jadwal) */}
-              <div className="bg-white rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 overflow-hidden">
+              <div data-tour="scheduler-list" className="bg-white rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 overflow-hidden">
                 <div className="p-4 sm:p-6 border-b-2 border-[#004175]/15 bg-[#f3f7fb] flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-center gap-3">
                     <div className="w-1.5 h-6 bg-[#004175] rounded-full" />
@@ -2539,11 +2606,22 @@ export function SchedulerPage() {
                             </div>
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-2">
-                                <p className={`font-bold text-base sm:text-lg tracking-tight truncate ${
-                                  isDone ? 'text-gray-400 line-through' : isAnnouncing ? 'text-[#004175] font-black' : 'text-gray-900'
-                                }`}>
-                                  {ann?.title || 'Pengumuman tidak ditemukan'}
-                                </p>
+                                {ann ? (
+                                  <AnnouncementTitleDisplay
+                                    title={ann.title}
+                                    showLegacyBadge={false}
+                                    layout="inline"
+                                    textClassName={`font-bold text-base sm:text-lg tracking-tight truncate ${
+                                      isDone ? 'text-gray-400 line-through' : isAnnouncing ? 'text-[#004175] font-black' : 'text-gray-900'
+                                    }`}
+                                  />
+                                ) : (
+                                  <p className={`font-bold text-base sm:text-lg tracking-tight truncate ${
+                                    isDone ? 'text-gray-400 line-through' : isAnnouncing ? 'text-[#004175] font-black' : 'text-gray-900'
+                                  }`}>
+                                    Pengumuman tidak ditemukan
+                                  </p>
+                                )}
                               </div>
                               <div className="flex flex-wrap items-center gap-2 mt-1">
                                 {isAnnouncing ? (
@@ -2623,7 +2701,7 @@ export function SchedulerPage() {
               </div>
 
               {/* Log Pemutaran Hari Ini — Berada di BAWAH Daftar Jadwal */}
-              <div className="bg-white rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-emerald-600 shadow-md shadow-[#004175]/10 overflow-hidden">
+              <div data-tour="scheduler-log" className="bg-white rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-emerald-600 shadow-md shadow-[#004175]/10 overflow-hidden">
                 <div className="p-4 sm:p-6 border-b-2 border-[#004175]/15 bg-[#f3f9f6] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                   <div className="flex items-center gap-3">
                     <div className="p-2.5 rounded-2xl bg-emerald-100 text-emerald-700 border border-emerald-300">
@@ -2750,21 +2828,36 @@ export function SchedulerPage() {
                   </div>
                 )}
 
-                {/* Announcement Select */}
+                {/* Announcement Select (Setema UGM dengan lencana kategori & cuplikan naskah) */}
                 <div>
-                  <label className="text-[11px] font-bold text-gray-500 uppercase tracking-wider mb-1.5 block">
-                    Pilih Pengumuman
+                  <label className="text-xs font-extrabold text-[#004175] uppercase tracking-wider mb-1.5 block">
+                    Pilih Pengumuman <span className="text-red-500">*</span>
                   </label>
-                  <select
-                    value={formAnnId}
-                    onChange={e => setFormAnnId(parseInt(e.target.value))}
-                    required
-                    aria-label="Select announcement"
-                    className="w-full px-4 py-3 rounded-xl bg-gray-50 border border-gray-200 text-[#004175] font-semibold text-sm focus:outline-none focus:border-[#004175] focus:ring-4 focus:ring-[#004175]/10 cursor-pointer transition-all"
-                  >
-                    <option value={0} disabled>-- Pilih pengumuman --</option>
-                    {announcements.map(a => <option key={a.id} value={a.id}>{a.title}</option>)}
-                  </select>
+                  <UgmSelect
+                    value={formAnnId ? String(formAnnId) : ""}
+                    onValueChange={(val) => setFormAnnId(parseInt(val, 10) || 0)}
+                    placeholder="Pilih pengumuman dari Pustaka..."
+                    ariaLabel="Pilih pengumuman"
+                    highlightEmpty
+                    emptyMessage="Belum ada template di Pustaka"
+                    options={announcements.map((a) => {
+                      const parsed = parseAnnouncementTitle(a.title);
+                      return {
+                        value: String(a.id),
+                        label: parsed.detail || a.title,
+                        description: a.contentId
+                          ? a.contentId.slice(0, 95) + (a.contentId.length > 95 ? "…" : "")
+                          : a.contentEn?.slice(0, 95),
+                        badge: (
+                          <CategoryBadge
+                            category={parsed.category}
+                            showLegacyBadge
+                            size="xs"
+                          />
+                        ),
+                      };
+                    })}
+                  />
                 </div>
 
                 {/* Recurring Toggle */}
@@ -4093,13 +4186,16 @@ export function SettingsPage() {
               <h1 className="font-display text-xl sm:text-2xl font-black text-[#004175] tracking-tight leading-tight truncate">Pengaturan Aplikasi</h1>
               <p className="text-xs sm:text-sm text-gray-600 font-medium hidden sm:block truncate mt-0.5">Atur speaker, suara pembaca, bel, pelafalan singkatan, terjemahan, dan cadangan data</p>
             </div>
+            <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+              <TourTriggerButton page="settings" />
+            </div>
           </header>
 
           <div className="flex-1 overflow-y-auto p-4 sm:p-5 lg:p-6 relative z-10 styled-scrollbar">
             <div className="w-full space-y-5">
 
               {/* PERANGKAT & VOLUME AUDIO (PALING SERING DIPAKAI) */}
-              <div id="set-audio" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-5">
+              <div id="set-audio" data-tour="settings-audio" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-5">
                 <div className="flex items-center gap-3.5">
                   <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
                     <Speaker className="w-5 h-5" />
@@ -4114,19 +4210,25 @@ export function SettingsPage() {
                   {/* Pilihan Speaker */}
                   <div className="space-y-2 bg-[#f3f7fb] p-4 rounded-2xl border-2 border-[#004175]/15">
                     <label className="text-xs text-[#004175] font-extrabold uppercase tracking-wide block">Perangkat Keluaran (Speaker)</label>
-                    <select
-                      value={audioOutputId}
-                      onChange={e => setAudioOutputId(e.target.value)}
-                      aria-label="Pilih perangkat keluaran audio"
-                      className="w-full px-4 py-3 rounded-xl bg-white border-2 border-gray-300 text-[#004175] font-bold text-sm focus:outline-none focus:border-[#004175] focus:ring-4 focus:ring-[#004175]/15 cursor-pointer transition-all"
-                    >
-                      <option value="">Bawaan — Speaker Utama Komputer</option>
-                      {devices.filter(d => d.deviceId !== "default" && d.deviceId !== "").map(d => (
-                        <option key={d.deviceId} value={d.deviceId}>
-                          {d.label || `Speaker (${d.deviceId.slice(0, 8)})`}
-                        </option>
-                      ))}
-                    </select>
+                    <UgmSelect
+                      value={audioOutputId || "__default__"}
+                      onValueChange={(val) => setAudioOutputId(val === "__default__" ? "" : val)}
+                      ariaLabel="Pilih perangkat keluaran audio"
+                      placeholder="Bawaan — Speaker Utama Komputer"
+                      options={[
+                        {
+                          value: "__default__",
+                          label: "Bawaan — Speaker Utama Komputer",
+                          description: "Mengikuti speaker utama yang aktif di Windows",
+                        },
+                        ...devices
+                          .filter((d) => d.deviceId !== "default" && d.deviceId !== "")
+                          .map((d) => ({
+                            value: d.deviceId,
+                            label: d.label || `Speaker (${d.deviceId.slice(0, 8)})`,
+                          })),
+                      ]}
+                    />
                     <p className="text-xs text-gray-600">Berlaku untuk siaran utama, musik penutup, serta pratinjau bel dan suara.</p>
                   </div>
 
@@ -4159,7 +4261,7 @@ export function SettingsPage() {
               </div>
 
               {/* 2. SUARA PEMBACA (MESIN TTS) */}
-              <div id="set-tts" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-5">
+              <div id="set-tts" data-tour="settings-tts" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-center gap-3.5">
                     <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
@@ -4174,27 +4276,45 @@ export function SettingsPage() {
                   {/* Segmented Selector Model TTS */}
                   <div className="grid grid-cols-2 bg-gray-100 p-1 rounded-xl border border-gray-300 shrink-0 sm:w-80">
                     {[
-                      { value: 'edge', label: 'Edge TTS', sub: 'Daring · Suara Natural' },
-                      { value: 'supertonic', label: 'Supertonic 3', sub: 'Lokal · Tanpa Internet' },
+                      {
+                        value: 'edge',
+                        label: 'Edge TTS',
+                        sub: 'Daring · Suara Natural',
+                        tipTitle: 'Edge TTS (Daring)',
+                        tipDesc: 'Suara neural paling jernih dan natural untuk Bahasa Indonesia & Inggris. Memerlukan koneksi internet, dengan cadangan otomatis ke Supertonic 3.',
+                      },
+                      {
+                        value: 'supertonic',
+                        label: 'Supertonic 3',
+                        sub: 'Lokal · Tanpa Internet',
+                        tipTitle: 'Supertonic 3 (Lokal / Luring)',
+                        tipDesc: 'Berjalan 100% di komputer ini tanpa koneksi internet. Cocok dipakai saat jaringan perpustakaan sedang gangguan.',
+                      },
                     ].map(eng => {
                       const active = ttsEngine === eng.value;
                       return (
-                        <button
+                        <RichTooltip
                           key={eng.value}
-                          type="button"
-                          onClick={() => setTtsEngine(eng.value)}
-                          className={`relative px-3 py-2 rounded-lg text-left transition-all flex items-center justify-between gap-1.5 ${
-                            active
-                              ? 'bg-[#004175] text-white shadow-sm'
-                              : 'text-gray-700 hover:text-[#004175] hover:bg-white/70'
-                          }`}
+                          title={eng.tipTitle}
+                          description={eng.tipDesc}
+                          side="top"
                         >
-                          <div className="min-w-0">
-                            <p className="text-xs sm:text-sm font-extrabold leading-tight truncate">{eng.label}</p>
-                            <p className={`text-[11px] leading-tight truncate mt-0.5 ${active ? 'text-[#F9BB00] font-semibold' : 'text-gray-600'}`}>{eng.sub}</p>
-                          </div>
-                          {active && <span className="w-2 h-2 rounded-full bg-[#F9BB00] shrink-0" />}
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => setTtsEngine(eng.value)}
+                            className={`relative px-3 py-2 rounded-lg text-left transition-all flex items-center justify-between gap-1.5 ${
+                              active
+                                ? 'bg-[#004175] text-white shadow-sm'
+                                : 'text-gray-700 hover:text-[#004175] hover:bg-white/70'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs sm:text-sm font-extrabold leading-tight truncate">{eng.label}</p>
+                              <p className={`text-[11px] leading-tight truncate mt-0.5 ${active ? 'text-[#F9BB00] font-semibold' : 'text-gray-600'}`}>{eng.sub}</p>
+                            </div>
+                            {active && <span className="w-2 h-2 rounded-full bg-[#F9BB00] shrink-0" />}
+                          </button>
+                        </RichTooltip>
                       );
                     })}
                   </div>
@@ -4373,7 +4493,7 @@ export function SettingsPage() {
               </div>
 
               {/* 3. BEL PEMBUKA & PENUTUP */}
-              <div id="set-bell" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-5">
+              <div id="set-bell" data-tour="settings-bell" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-5">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-center gap-3.5">
                     <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
@@ -4539,7 +4659,7 @@ export function SettingsPage() {
               </div>
 
               {/* 4. ATURAN PELAFALAN SINGKATAN */}
-              <div id="set-spelling" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-5">
+              <div id="set-spelling" data-tour="settings-spelling" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-center gap-3.5">
                     <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
@@ -4628,16 +4748,19 @@ export function SettingsPage() {
                             placeholder="Dibacakan sebagai"
                             className="flex-1 sm:flex-[2] min-w-[120px] px-3 py-2 rounded-lg bg-white border border-gray-300 text-xs sm:text-sm text-[#004175] font-semibold focus:outline-none focus:border-[#004175]"
                           />
-                          <select
-                            value={rule.lang ?? 'id'}
-                            onChange={e => updateRule(rule.id, 'lang', e.target.value)}
-                            aria-label="Bahasa aturan"
-                            className="w-[82px] shrink-0 px-2 py-2 rounded-lg bg-white border border-gray-300 text-xs font-bold text-[#004175] focus:outline-none focus:border-[#004175] cursor-pointer"
-                          >
-                            <option value="id">ID</option>
-                            <option value="en">EN</option>
-                            <option value="both">ID+EN</option>
-                          </select>
+                          <div className="w-[96px] shrink-0">
+                            <UgmSelect
+                              value={rule.lang ?? "id"}
+                              onValueChange={(val) => updateRule(rule.id, "lang", val)}
+                              ariaLabel="Bahasa aturan"
+                              size="sm"
+                              options={[
+                                { value: "id", label: "ID" },
+                                { value: "en", label: "EN" },
+                                { value: "both", label: "ID+EN" },
+                              ]}
+                            />
+                          </div>
                           <button onClick={() => setDeleteRuleTarget(rule)} title="Hapus aturan" className="shrink-0 p-2 rounded-lg text-red-600 bg-red-50 hover:bg-red-100 transition-colors">
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -4665,16 +4788,19 @@ export function SettingsPage() {
                         placeholder='Dibaca sebagai, misal: "Dokter"'
                         className="flex-1 sm:flex-[2] min-w-[120px] px-3 py-2 rounded-lg bg-white border-2 border-gray-300 text-xs sm:text-sm text-gray-900 placeholder:text-gray-500 focus:outline-none focus:border-[#004175]"
                       />
-                      <select
-                        value={newLang}
-                        onChange={e => setNewLang(e.target.value as 'id' | 'en' | 'both')}
-                        aria-label="Bahasa aturan baru"
-                        className="w-[82px] shrink-0 px-2 py-2 rounded-lg bg-white border-2 border-gray-300 text-xs font-bold text-[#004175] focus:outline-none focus:border-[#004175] cursor-pointer"
-                      >
-                        <option value="id">ID</option>
-                        <option value="en">EN</option>
-                        <option value="both">ID+EN</option>
-                      </select>
+                      <div className="w-[96px] shrink-0">
+                        <UgmSelect
+                          value={newLang}
+                          onValueChange={(val) => setNewLang(val as "id" | "en" | "both")}
+                          ariaLabel="Bahasa aturan baru"
+                          size="sm"
+                          options={[
+                            { value: "id", label: "ID" },
+                            { value: "en", label: "EN" },
+                            { value: "both", label: "ID+EN" },
+                          ]}
+                        />
+                      </div>
                       <button
                         onClick={addRule}
                         disabled={!newFrom.trim()}
@@ -4689,7 +4815,7 @@ export function SettingsPage() {
               </div>
 
               {/* 5. PENERJEMAH OTOMATIS (INDONESIA -> INGGRIS) */}
-              <div id="set-translate" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-5">
+              <div id="set-translate" data-tour="settings-translate" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-5">
                 <div className="flex items-center gap-3.5">
                   <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">
                     <Languages className="w-5 h-5" />
@@ -4781,7 +4907,7 @@ export function SettingsPage() {
               </div>
 
               {/* 6. CADANGKAN & PULIHKAN DATA (ALL-IN-ONE — DIPINDAH KE BAWAH KARENA JARANG DIPAKAI) */}
-              <div id="set-backup" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-4">
+              <div id="set-backup" data-tour="settings-backup" className="bg-white p-5 sm:p-6 rounded-2xl border-2 border-[#004175]/20 border-t-4 border-t-[#004175] shadow-md shadow-[#004175]/10 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                   <div className="flex items-center gap-3.5">
                     <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#004175] to-[#002a4d] text-[#F9BB00] flex items-center justify-center shadow-sm shrink-0">

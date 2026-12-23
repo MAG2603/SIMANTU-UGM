@@ -9,6 +9,7 @@ import NotFound from "@/pages/not-found";
 import Dashboard from "@/pages/Dashboard";
 import LibraryPage, { SchedulerPage, SettingsPage } from "@/pages/SecondaryPages";
 import { OpeningAnimation } from "@/components/ui/OpeningAnimation";
+import { TourProvider } from "@/components/ui/GuidedTour";
 import { TitleBar } from "@/components/layout/TitleBar";
 import { useState, useEffect } from "react";
 import { AnimatePresence, motion } from "framer-motion";
@@ -207,18 +208,20 @@ function App() {
       <AppProvider>
         <MissedScheduleRecovery />
         <TooltipProvider>
-          <AnimatePresence>
-            {showOpening && <OpeningAnimation onComplete={handleComplete} />}
-          </AnimatePresence>
-          <DeferredScheduleDialog />
-          <Toaster />
-          <div className="h-screen w-screen flex flex-col overflow-hidden">
-            <TitleBar />
-            <NetworkBanner />
-            <div className="flex-1 min-h-0 w-full">
-              <Router />
+          <TourProvider autoStartReady={!showOpening}>
+            <AnimatePresence>
+              {showOpening && <OpeningAnimation onComplete={handleComplete} />}
+            </AnimatePresence>
+            <DeferredScheduleDialog />
+            <Toaster />
+            <div className="h-screen w-screen flex flex-col overflow-hidden">
+              <TitleBar />
+              <NetworkBanner />
+              <div className="flex-1 min-h-0 w-full">
+                <Router />
+              </div>
             </div>
-          </div>
+          </TourProvider>
         </TooltipProvider>
       </AppProvider>
     </QueryClientProvider>

@@ -945,6 +945,47 @@ export async function registerRoutes(
     }
   });
 
+  // --- First-Install Preferences (persisted in SIMANTU_DATA_DIR so tour only auto-runs once per installation) ---
+  const getPrefsPath = () => {
+    const dir = process.env.SIMANTU_DATA_DIR || path.resolve(process.cwd(), "data");
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    return path.join(dir, "simantu-prefs.json");
+  };
+
+  const readPrefs = (): Record<string, any> => {
+    try {
+      const p = getPrefsPath();
+      if (fs.existsSync(p)) {
+        return JSON.parse(fs.readFileSync(p, "utf-8"));
+      }
+    } catch {
+      // ignore corrupted prefs
+    }
+    return {};
+  };
+
+  const writePrefs = (patch: Record<string, any>) => {
+    try {
+      const p = getPrefsPath();
+      const current = readPrefs();
+      fs.writeFileSync(p, JSON.stringify({ ...current, ...patch }, null, 2), "utf-8");
+    } catch (err) {
+      console.warn("[SIMANTU] Gagal menyimpan simantu-prefs.json:", err);
+    }
+  };
+
+  app.get("/api/preferences/tour", (_req, res) => {
+    const prefs = readPrefs();
+    res.json({ completed: Boolean(prefs.tourCompleted) });
+  });
+
+  app.post("/api/preferences/tour", (_req, res) => {
+    writePrefs({ tourCompleted: true, tourCompletedAt: new Date().toISOString() });
+    res.json({ completed: true });
+  });
+
   // --- Status ---
   app.get(api.status.get.path, (req, res) => {
     res.json({ connected: true });

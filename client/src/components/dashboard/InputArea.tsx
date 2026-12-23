@@ -21,6 +21,9 @@ import { useCreateAnnouncement, useUpdateAnnouncement, useAnnouncements } from "
 import { useSchedules, useUpdateSchedule } from "@/hooks/use-schedules";
 import { useToast } from "@/hooks/use-toast";
 import { TranslatePrivacyNotice } from "@/components/ui/TranslatePrivacyNotice";
+import { AnnouncementCategory, buildStandardTitle } from "@/lib/announcementTitle";
+import { AnnouncementTitleDisplay, StructuredTitleFields } from "@/components/ui/AnnouncementTitleBadge";
+import { RichTooltip } from "@/components/ui/RichTooltip";
 import { motion, AnimatePresence } from "framer-motion";
 import { format } from "date-fns";
 
@@ -50,7 +53,8 @@ export function InputArea() {
     translationEngine,
   } = useAppContext();
   const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
-  const [saveTitle, setSaveTitle] = useState("");
+  const [saveCategory, setSaveCategory] = useState<AnnouncementCategory | "">("");
+  const [saveDetail, setSaveDetail] = useState("");
   const [saveConflict, setSaveConflict] = useState<{ existing: any; reason: string } | null>(null);
   const [scheduleConflict, setScheduleConflict] = useState<ScheduleConflict | null>(null);
   const [conflictAction, setConflictAction] = useState<"cancel-and-play" | "queue-after-manual" | null>(null);
@@ -188,8 +192,8 @@ export function InputArea() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedTitle = saveTitle.trim();
-    if (!trimmedTitle || (!textId.trim() && !textEn.trim())) return;
+    const trimmedTitle = buildStandardTitle(saveCategory, saveDetail);
+    if (!saveCategory || !trimmedTitle || (!textId.trim() && !textEn.trim())) return;
 
     const titleLower = trimmedTitle.toLowerCase();
     const contentLower = textId.trim().toLowerCase();
@@ -226,12 +230,14 @@ export function InputArea() {
     });
     setIsEnDraft(false);
     setIsSaveModalOpen(false);
-    setSaveTitle("");
+    setSaveCategory("");
+    setSaveDetail("");
   };
 
   const executeSaveConflictStrategy = async (strategy: "overwrite" | "keep-both") => {
     if (!saveConflict) return;
-    const trimmedTitle = saveTitle.trim();
+    const trimmedTitle = buildStandardTitle(saveCategory, saveDetail);
+    if (!trimmedTitle) return;
     const { existing } = saveConflict;
 
     try {
@@ -264,7 +270,8 @@ export function InputArea() {
       }
       setSaveConflict(null);
       setIsSaveModalOpen(false);
-      setSaveTitle("");
+      setSaveCategory("");
+      setSaveDetail("");
     } catch (err: any) {
       toast({
         title: "Gagal Menyimpan Naskah",
@@ -374,60 +381,71 @@ export function InputArea() {
   return (
     <>
       <div className="bg-white rounded-2xl p-3 sm:p-4 md:p-5 lg:p-6 shadow-md shadow-[#004175]/10 border-2 border-[#004175]/20 border-t-4 border-t-[#004175] flex-1 flex flex-col min-h-0">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 mb-3 sm:mb-4">
-          <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3 sm:mb-4">
+          <div className="flex items-center gap-2 min-w-0 shrink-0">
             <div className="p-1.5 sm:p-2 bg-blue-50 border border-blue-100 rounded-lg shrink-0">
               <Mic className="w-4 h-4 sm:w-5 sm:h-5 text-[#004175]" />
             </div>
-            <h2 className="font-display font-bold text-lg sm:text-xl text-[#004175]">Naskah Pengumuman</h2>
+            <h2 className="font-display font-bold text-base sm:text-lg text-[#004175] whitespace-nowrap">Naskah Pengumuman</h2>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap sm:justify-end">
+          <div data-tour="toolbar-controls" className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap sm:justify-end">
             <button
               onClick={clearText}
               disabled={playbackBusy || (!textId.trim() && !textEn.trim())}
-              className="flex items-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-bold bg-gray-100 border border-gray-200 text-gray-700 hover:bg-red-50 hover:text-red-600 hover:border-red-200 disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-200 whitespace-nowrap"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-bold bg-gray-100 border border-gray-200 text-gray-700 hover:bg-red-50 hover:text-red-600 hover:border-red-200 disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-200 whitespace-nowrap"
               title="Hapus semua teks pengumuman"
             >
-              <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              <Trash2 className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Hapus</span>
             </button>
             <button
               onClick={resetApp}
               disabled={playbackBusy}
-              className="flex items-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-bold bg-gray-100 border border-gray-200 text-gray-700 hover:bg-blue-50 hover:text-[#004175] hover:border-blue-200 disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-200 whitespace-nowrap"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-bold bg-gray-100 border border-gray-200 text-gray-700 hover:bg-blue-50 hover:text-[#004175] hover:border-blue-200 disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-200 whitespace-nowrap"
               title="Kembalikan editor ke kondisi awal"
             >
-              <RotateCcw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              <RotateCcw className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Reset</span>
             </button>
-            <button 
-              onClick={() => setBellEnabled(!bellEnabled)}
-              disabled={playbackBusy}
-              className={`flex items-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-bold transition-all duration-300 border
-                ${bellEnabled ? 'bg-[#F9BB00] text-[#004175] border-[#e0a800]' : 'bg-gray-100 text-gray-700 border-gray-200 hover:bg-gray-200'}
-                ${playbackBusy ? 'opacity-40 cursor-not-allowed' : ''}`}
-              title={bellEnabled ? 'Bel pembuka & penutup aktif' : 'Bel pembuka & penutup nonaktif'}
+            <RichTooltip
+              title={bellEnabled ? "Bel Pengumuman Aktif" : "Bel Pengumuman Nonaktif"}
+              description="Memutar nada bel pembuka sebelum suara dibacakan dan bel penutup setelah siaran selesai."
+              tip="Nada bel dapat diganti di menu Pengaturan."
             >
-              {bellEnabled ? <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <BellOff className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
-              <span className="hidden sm:inline">Bel</span>
-            </button>
-            <button
-              onClick={() => setAutoTranslateEnabled(!autoTranslateEnabled, { notify: true })}
-              disabled={playbackBusy}
-              className={`flex items-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-bold transition-all duration-300 border
-                ${autoTranslateEnabled ? 'bg-[#F9BB00] text-[#004175] border-[#e0a800]' : 'bg-gray-100 text-gray-700 border-gray-200 hover:bg-gray-200'}
-                ${playbackBusy ? 'opacity-40 cursor-not-allowed' : ''}`}
-              title={autoTranslateEnabled ? 'Terjemahan otomatis aktif' : 'Terjemahan otomatis nonaktif'}
+              <button 
+                onClick={() => setBellEnabled(!bellEnabled)}
+                disabled={playbackBusy}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-bold transition-all duration-300 border whitespace-nowrap
+                  ${bellEnabled ? 'bg-[#F9BB00] text-[#004175] border-[#e0a800]' : 'bg-gray-100 text-gray-700 border-gray-200 hover:bg-gray-200'}
+                  ${playbackBusy ? 'opacity-40 cursor-not-allowed' : ''}`}
+              >
+                {bellEnabled ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">Bel</span>
+              </button>
+            </RichTooltip>
+            <RichTooltip
+              title={autoTranslateEnabled ? "Terjemah Otomatis Aktif" : "Terjemah Otomatis Nonaktif"}
+              description="Menerjemahkan naskah Bahasa Indonesia ke Bahasa Inggris secara otomatis (DeepL / Google) setelah Anda berhenti mengetik."
+              tip="Memerlukan koneksi internet. Teks Inggris tetap dapat disunting manual."
+              align="end"
             >
-              <Languages className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              <span className="hidden sm:inline">Terjemah Otomatis</span>
-            </button>
+              <button
+                onClick={() => setAutoTranslateEnabled(!autoTranslateEnabled, { notify: true })}
+                disabled={playbackBusy}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-bold transition-all duration-300 border whitespace-nowrap
+                  ${autoTranslateEnabled ? 'bg-[#F9BB00] text-[#004175] border-[#e0a800]' : 'bg-gray-100 text-gray-700 border-gray-200 hover:bg-gray-200'}
+                  ${playbackBusy ? 'opacity-40 cursor-not-allowed' : ''}`}
+              >
+                <Languages className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Auto-Translate</span>
+              </button>
+            </RichTooltip>
           </div>
         </div>
 
         <div className="flex-1 grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4 min-h-0">
-          <div className="relative group flex flex-col min-h-0">
+          <div data-tour="input-id" className="relative group flex flex-col min-h-0">
             <div className="absolute top-2.5 left-3 bg-[#004175]/12 text-[#004175] px-2.5 py-0.5 rounded-md text-[11px] font-extrabold uppercase tracking-wide z-10">
               Bahasa Indonesia
             </div>
@@ -444,7 +462,7 @@ export function InputArea() {
                          transition-all duration-300 min-h-[100px] sm:min-h-[120px] disabled:opacity-60 disabled:cursor-not-allowed"
             />
           </div>
-          <div className="relative group flex flex-col min-h-0">
+          <div data-tour="input-en" className="relative group flex flex-col min-h-0">
             <div className="absolute top-2.5 left-3 right-3 z-10 flex items-center justify-between gap-2 pointer-events-none">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="bg-[#004175]/12 text-[#004175] px-2.5 py-0.5 rounded-md text-[11px] font-extrabold uppercase tracking-wide">
@@ -501,99 +519,121 @@ export function InputArea() {
         </div>
 
         <div className="mt-3 sm:mt-4 flex flex-col gap-3 border-t border-gray-200 pt-3 sm:pt-4 md:flex-row md:items-center md:justify-between shrink-0">
-          <div className="flex flex-row flex-wrap w-full gap-3 md:w-auto md:flex md:flex-wrap md:items-center">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-extrabold text-gray-600 uppercase tracking-wide">Suara ID:</span>
-              <div className="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 border border-gray-200 p-1">
-                {["Pria", "Wanita"].map((v) => (
-                  <label
-                    key={v}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all duration-300 cursor-pointer text-center ${
-                      voice === v
-                        ? 'bg-[#004175] text-white shadow-sm'
-                        : 'text-gray-600 hover:text-[#004175] hover:bg-white/70'
-                    } ${isPlaying || isPreparing ? 'opacity-40 cursor-not-allowed pointer-events-none' : ''}`}
-                  >
-                    <input
-                      type="radio"
-                      name="voice-id"
-                      value={v}
-                      checked={voice === v}
-                      disabled={playbackBusy}
-                      onChange={() => setVoice(v)}
-                      className="sr-only"
-                    />
-                    {v}
-                  </label>
-                ))}
+          <div data-tour="voice-controls" className="flex flex-row flex-wrap w-full gap-3 md:w-auto md:flex md:flex-wrap md:items-center">
+            <RichTooltip
+              title="Suara Bahasa Indonesia (ID)"
+              description="Pilih karakter pembaca Pria atau Wanita khusus untuk naskah berbahasa Indonesia."
+              side="top"
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-extrabold text-gray-600 uppercase tracking-wide">Suara ID:</span>
+                <div className="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 border border-gray-200 p-1">
+                  {["Pria", "Wanita"].map((v) => (
+                    <label
+                      key={v}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all duration-300 cursor-pointer text-center ${
+                        voice === v
+                          ? 'bg-[#004175] text-white shadow-sm'
+                          : 'text-gray-600 hover:text-[#004175] hover:bg-white/70'
+                      } ${isPlaying || isPreparing ? 'opacity-40 cursor-not-allowed pointer-events-none' : ''}`}
+                    >
+                      <input
+                        type="radio"
+                        name="voice-id"
+                        value={v}
+                        checked={voice === v}
+                        disabled={playbackBusy}
+                        onChange={() => setVoice(v)}
+                        className="sr-only"
+                      />
+                      {v}
+                    </label>
+                  ))}
+                </div>
               </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-extrabold text-gray-600 uppercase tracking-wide">Suara EN:</span>
-              <div className="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 border border-gray-200 p-1">
-                {["Pria", "Wanita"].map((v) => (
-                  <label
-                    key={v}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all duration-300 cursor-pointer text-center ${
-                      voiceEn === v
-                        ? 'bg-[#004175] text-white shadow-sm'
-                        : 'text-gray-600 hover:text-[#004175] hover:bg-white/70'
-                    } ${isPlaying || isPreparing ? 'opacity-40 cursor-not-allowed pointer-events-none' : ''}`}
-                  >
-                    <input
-                      type="radio"
-                      name="voice-en"
-                      value={v}
-                      checked={voiceEn === v}
-                      disabled={playbackBusy}
-                      onChange={() => setVoiceEn(v)}
-                      className="sr-only"
-                    />
-                    {v}
-                  </label>
-                ))}
+            </RichTooltip>
+            <RichTooltip
+              title="Suara Bahasa Inggris (EN)"
+              description="Pilih karakter pembaca Pria atau Wanita khusus untuk naskah berbahasa Inggris."
+              side="top"
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-extrabold text-gray-600 uppercase tracking-wide">Suara EN:</span>
+                <div className="grid grid-cols-2 gap-1 rounded-xl bg-gray-100 border border-gray-200 p-1">
+                  {["Pria", "Wanita"].map((v) => (
+                    <label
+                      key={v}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all duration-300 cursor-pointer text-center ${
+                        voiceEn === v
+                          ? 'bg-[#004175] text-white shadow-sm'
+                          : 'text-gray-600 hover:text-[#004175] hover:bg-white/70'
+                      } ${isPlaying || isPreparing ? 'opacity-40 cursor-not-allowed pointer-events-none' : ''}`}
+                    >
+                      <input
+                        type="radio"
+                        name="voice-en"
+                        value={v}
+                        checked={voiceEn === v}
+                        disabled={playbackBusy}
+                        onChange={() => setVoiceEn(v)}
+                        className="sr-only"
+                      />
+                      {v}
+                    </label>
+                  ))}
+                </div>
               </div>
-            </div>
+            </RichTooltip>
           </div>
 
-          <div className="flex flex-row gap-2 sm:gap-2.5 w-full min-w-0 md:ml-auto md:w-auto md:min-w-[290px] lg:min-w-[330px]">
+          <div data-tour="broadcast-actions" className="flex flex-row gap-2 w-full min-w-0 md:ml-auto md:w-auto shrink-0">
             {/* Save to Library Button */}
-            <div className="flex-1">
+            <div className="flex-1 md:flex-initial">
               {alreadySaved ? (
                 <div className="flex w-full min-w-0 items-center justify-center gap-1.5 sm:gap-2 rounded-xl border border-green-300 bg-green-50 px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-green-800 text-center">
                   <CheckCircle2 className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
                   <span className="whitespace-nowrap">Tersimpan</span>
                 </div>
               ) : (
-                <button
-                  onClick={() => setIsSaveModalOpen(true)}
-                  disabled={controlsLocked || (!textId.trim() && !textEn.trim())}
-                  className="flex w-full min-w-0 items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-[#F9BB00]/20 border border-[#F9BB00]/60 px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-[#7c5c00] text-center transition-colors hover:bg-[#F9BB00]/35 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap overflow-hidden"
+                <RichTooltip
+                  title="Simpan Sebagai Template Baku"
+                  description="Simpan naskah ini ke Pustaka dengan memilih Kategori dan Keterangan Singkat agar mudah digunakan ulang."
+                  side="top"
                 >
-                  <Bookmark className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-                  <span className="hidden sm:inline">Simpan Template</span>
-                  <span className="sm:hidden">Simpan</span>
-                </button>
+                  <button
+                    onClick={() => {
+                      setSaveCategory("");
+                      setSaveDetail("");
+                      setIsSaveModalOpen(true);
+                    }}
+                    disabled={controlsLocked || (!textId.trim() && !textEn.trim())}
+                    className="flex w-full min-w-0 items-center justify-center gap-1.5 rounded-xl bg-[#F9BB00]/20 border border-[#F9BB00]/60 px-3 sm:px-3.5 py-2.5 text-xs sm:text-sm font-bold text-[#7c5c00] text-center transition-colors hover:bg-[#F9BB00]/35 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Bookmark className="w-4 h-4 shrink-0" />
+                    <span className="hidden sm:inline">Simpan Template</span>
+                    <span className="sm:hidden">Simpan</span>
+                  </button>
+                </RichTooltip>
               )}
             </div>
 
             {/* Play Button */}
-            <div className="flex-1">
+            <div className="flex-1 md:flex-initial">
               {playbackBusy ? (
                 <button
                   onClick={stopAudio}
-                  className="flex w-full min-w-0 items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-gradient-to-r from-red-600 to-red-700 px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-white text-center shadow-lg shadow-red-600/30 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-xl active:translate-y-0"
+                  className="flex w-full min-w-0 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-red-600 to-red-700 px-3.5 sm:px-4 py-2.5 text-xs sm:text-sm font-bold text-white text-center shadow-lg shadow-red-600/30 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-xl active:translate-y-0 whitespace-nowrap"
                 >
-                  <Square className="w-4 h-4 sm:w-5 sm:h-5 fill-current shrink-0" />
+                  <Square className="w-4 h-4 fill-current shrink-0" />
                   Hentikan
                 </button>
               ) : (
                 <button
                   onClick={() => void handlePlayRequest()}
                   disabled={controlsLocked || (!textId.trim() && !textEn.trim())}
-                  className="flex w-full min-w-0 items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-gradient-to-r from-[#004175] to-[#002a4d] px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-white text-center shadow-lg shadow-[#004175]/30 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-xl active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-50 disabled:transform-none"
+                  className="flex w-full min-w-0 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#004175] to-[#002a4d] px-3.5 sm:px-4 py-2.5 text-xs sm:text-sm font-bold text-white text-center shadow-lg shadow-[#004175]/30 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-xl active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-50 disabled:transform-none whitespace-nowrap"
                 >
-                  <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current shrink-0" />
+                  <Play className="w-4 h-4 fill-current shrink-0" />
                   <span className="hidden sm:inline whitespace-nowrap">Putar Sekarang</span>
                   <span className="sm:hidden">Putar</span>
                 </button>
@@ -707,25 +747,35 @@ export function InputArea() {
               initial={{ opacity: 0, scale: 0.95, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl p-6 overflow-hidden"
+              className="relative w-full max-w-lg bg-white rounded-2xl shadow-2xl p-6 overflow-hidden"
             >
-              <h3 className="font-display text-2xl font-bold text-[#004175] mb-2">Simpan Naskah</h3>
-              <p className="text-gray-500 text-sm mb-6">Beri judul pengumuman agar mudah ditemukan kembali di pustaka.</p>
+              <div className="flex items-start justify-between gap-3 mb-2">
+                <h3 className="font-display text-2xl font-bold text-[#004175]">Simpan Template</h3>
+                <button
+                  type="button"
+                  onClick={() => setIsSaveModalOpen(false)}
+                  title="Tutup"
+                  className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-gray-600 text-sm mb-5">Pilih kategori dan beri keterangan singkat agar judul template terseragam di pustaka.</p>
               
-              <form onSubmit={handleSave}>
-                <input
-                  type="text"
-                  autoFocus
-                  value={saveTitle}
-                  onChange={(e) => setSaveTitle(e.target.value)}
-                  placeholder="Contoh: Pengumuman Barang Hilang"
-                  className="w-full px-4 py-3 rounded-xl bg-gray-50 border border-gray-200 text-gray-800 focus:outline-none focus:ring-2 focus:ring-[#004175]/20 focus:border-[#004175]/50 transition-all mb-6"
+              <form onSubmit={handleSave} className="space-y-5">
+                <StructuredTitleFields
+                  category={saveCategory}
+                  detail={saveDetail}
+                  onCategoryChange={setSaveCategory}
+                  onDetailChange={setSaveDetail}
+                  autoFocusDetail
+                  compact
                 />
-                <div className="flex justify-end gap-3">
+                <div className="flex justify-end gap-3 pt-1">
                   <button type="button" onClick={() => setIsSaveModalOpen(false)} className="px-5 py-2.5 rounded-xl font-semibold text-gray-500 hover:bg-gray-100 transition-colors">Batal</button>
                   <button 
                     type="submit" 
-                    disabled={controlsLocked || !saveTitle.trim() || createAnnouncement.isPending || updateAnnouncement.isPending}
+                    disabled={controlsLocked || !saveCategory || !saveDetail.trim() || createAnnouncement.isPending || updateAnnouncement.isPending}
                     className="px-6 py-2.5 rounded-xl font-semibold bg-[#004175] text-white shadow-lg shadow-[#004175]/20 hover:bg-[#003159] disabled:opacity-50 transition-all"
                   >
                     {createAnnouncement.isPending ? 'Menyimpan...' : 'Simpan'}
@@ -788,7 +838,12 @@ export function InputArea() {
                   </div>
                   <div className="flex items-center gap-2 text-xs text-gray-700 bg-white px-3 py-2 rounded-lg border border-gray-200/80 shadow-xs">
                     <span className="w-1.5 h-1.5 rounded-full bg-[#F9BB00] shrink-0" />
-                    <span className="font-semibold text-gray-800 truncate">{saveConflict.existing.title}</span>
+                    <AnnouncementTitleDisplay
+                      title={saveConflict.existing.title}
+                      showLegacyBadge
+                      layout="inline"
+                      textClassName="font-semibold text-gray-800 truncate text-xs"
+                    />
                   </div>
                 </div>
 

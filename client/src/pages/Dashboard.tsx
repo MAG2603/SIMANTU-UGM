@@ -1,6 +1,7 @@
 import { Sidebar } from "@/components/layout/Sidebar";
 import { RightPanel, CompactClock } from "@/components/layout/RightPanel";
 import { WaveformMonitor } from "@/components/ui/WaveformMonitor";
+import { TourTriggerButton } from "@/components/ui/GuidedTour";
 import { InputArea } from "@/components/dashboard/InputArea";
 import { useState, useEffect } from "react";
 import { useAppContext } from "@/context/AppContext";
@@ -96,6 +97,7 @@ export default function Dashboard() {
                   </span>
                 )}
               </button>
+              <TourTriggerButton page="dashboard" />
             </div>
           </header>
 

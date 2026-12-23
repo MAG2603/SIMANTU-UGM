@@ -4,6 +4,8 @@ import { motion, AnimatePresence } from "framer-motion";
 import { useAnnouncements } from "@/hooks/use-announcements";
 import { useSchedules } from "@/hooks/use-schedules";
 import { useAppContext } from "@/context/AppContext";
+import { parseAnnouncementTitle } from "@/lib/announcementTitle";
+import { CategoryBadge } from "@/components/ui/AnnouncementTitleBadge";
 
 /**
  * Senior-friendly template title:
@@ -95,6 +97,7 @@ function TemplateQuickCard({
   onLoad: () => void;
 }) {
   const [hovered, setHovered] = useState(false);
+  const parsed = parseAnnouncementTitle(ann.title);
 
   return (
     <motion.button
@@ -113,9 +116,17 @@ function TemplateQuickCard({
         ${disabled ? 'opacity-45 cursor-not-allowed pointer-events-none' : ''}`}
       onClick={onLoad}
     >
+      {parsed.category && (
+        <div className="flex items-center justify-between gap-2 w-full">
+          <CategoryBadge category={parsed.category} />
+          {ann.isFavorite && (
+            <Star className="w-3.5 h-3.5 fill-[#F9BB00] text-[#F9BB00] shrink-0" />
+          )}
+        </div>
+      )}
       <div className="flex items-start gap-2 w-full min-w-0">
-        <TemplateCardTitle title={ann.title} hovered={hovered} />
-        {ann.isFavorite && (
+        <TemplateCardTitle title={parsed.detail || ann.title} hovered={hovered} />
+        {!parsed.category && ann.isFavorite && (
           <Star className="w-3.5 h-3.5 fill-[#F9BB00] text-[#F9BB00] shrink-0 mt-0.5" />
         )}
       </div>
@@ -260,30 +271,33 @@ export function RightPanel({ drawerOpen = false, onDrawerOpenChange }: RightPane
 
   const renderPanelBody = (showClock: boolean) => (
     <>
-      {/* Clock (hanya di panel permanen; di drawer tidak perlu) */}
-      {showClock && (
-        <div className="p-4 pb-3 shrink-0">
-          <RealtimeClock />
-        </div>
-      )}
+      {/* Clock + Stats Wrapper */}
+      <div data-tour={showClock ? "right-panel-clock" : undefined} className="shrink-0">
+        {/* Clock (hanya di panel permanen; di drawer tidak perlu) */}
+        {showClock && (
+          <div className="p-4 pb-3 shrink-0">
+            <RealtimeClock />
+          </div>
+        )}
 
-      {/* Stats Row */}
-      <div className="px-4 pb-3 shrink-0">
-        <div className="grid grid-cols-3 gap-2">
-          <div className="flex flex-col items-center p-2.5 bg-white rounded-xl border-2 border-[#004175]/20 shadow-sm">
-            <FileText className="w-4 h-4 text-[#004175] mb-1" />
-            <p className="text-base font-black text-[#004175] leading-none">{announcements.length}</p>
-            <p className="text-[9px] text-gray-700 font-extrabold mt-1 uppercase tracking-wide">Template</p>
-          </div>
-          <div className="flex flex-col items-center p-2.5 bg-white rounded-xl border-2 border-[#F9BB00]/70 shadow-sm">
-            <Star className="w-4 h-4 text-[#F9BB00] fill-[#F9BB00]/40 mb-1" />
-            <p className="text-base font-black text-[#b88600] leading-none">{favorites.length}</p>
-            <p className="text-[9px] text-gray-700 font-extrabold mt-1 uppercase tracking-wide">Favorit</p>
-          </div>
-          <div className="flex flex-col items-center p-2.5 bg-white rounded-xl border-2 border-emerald-500/35 shadow-sm">
-            <CalendarClock className="w-4 h-4 text-green-600 mb-1" />
-            <p className="text-base font-black text-green-700 leading-none">{waitingSchedules.length}</p>
-            <p className="text-[9px] text-gray-700 font-extrabold mt-1 uppercase tracking-wide">Jadwal</p>
+        {/* Stats Row */}
+        <div className="px-4 pb-3 shrink-0">
+          <div className="grid grid-cols-3 gap-2">
+            <div className="flex flex-col items-center p-2.5 bg-white rounded-xl border-2 border-[#004175]/20 shadow-sm">
+              <FileText className="w-4 h-4 text-[#004175] mb-1" />
+              <p className="text-base font-black text-[#004175] leading-none">{announcements.length}</p>
+              <p className="text-[9px] text-gray-700 font-extrabold mt-1 uppercase tracking-wide">Template</p>
+            </div>
+            <div className="flex flex-col items-center p-2.5 bg-white rounded-xl border-2 border-[#F9BB00]/70 shadow-sm">
+              <Star className="w-4 h-4 text-[#F9BB00] fill-[#F9BB00]/40 mb-1" />
+              <p className="text-base font-black text-[#b88600] leading-none">{favorites.length}</p>
+              <p className="text-[9px] text-gray-700 font-extrabold mt-1 uppercase tracking-wide">Favorit</p>
+            </div>
+            <div className="flex flex-col items-center p-2.5 bg-white rounded-xl border-2 border-emerald-500/35 shadow-sm">
+              <CalendarClock className="w-4 h-4 text-green-600 mb-1" />
+              <p className="text-base font-black text-green-700 leading-none">{waitingSchedules.length}</p>
+              <p className="text-[9px] text-gray-700 font-extrabold mt-1 uppercase tracking-wide">Jadwal</p>
+            </div>
           </div>
         </div>
       </div>
@@ -327,6 +341,8 @@ export function RightPanel({ drawerOpen = false, onDrawerOpenChange }: RightPane
         </div>
       )}
 
+      {/* Templates Section (Header + Filter + Search + List) */}
+      <div data-tour={showClock ? "right-panel-templates" : undefined} className="flex-1 min-h-0 flex flex-col">
       {/* Templates Header + Filter + Search */}
       <div className="px-4 pb-2.5 shrink-0">
         <div className="flex items-center justify-between mb-2">
@@ -412,6 +428,7 @@ export function RightPanel({ drawerOpen = false, onDrawerOpenChange }: RightPane
             ))
           )}
         </div>
+      </div>
       </div>
     </>
   );

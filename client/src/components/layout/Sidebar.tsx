@@ -31,7 +31,7 @@ export function Sidebar() {
         </div>
       </div>
 
-      <nav className="flex-1 md:w-full flex flex-row md:flex-col items-center justify-center md:justify-start md:items-stretch gap-1 sm:gap-1.5 md:gap-2 px-1 md:px-2.5 xl:px-4 overflow-x-auto md:overflow-visible">
+      <nav data-tour="sidebar-nav" className="flex-1 md:w-full flex flex-row md:flex-col items-center justify-center md:justify-start md:items-stretch gap-1 sm:gap-1.5 md:gap-2 px-1 md:px-2.5 xl:px-4 overflow-x-auto md:overflow-visible">
         {navItems.map((item, idx) => {
           const Icon = item.icon;
           const isActive = location === item.path;

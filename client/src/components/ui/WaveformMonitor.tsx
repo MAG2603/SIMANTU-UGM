@@ -293,7 +293,7 @@ export function WaveformMonitor() {
   const statusText = isPreparing ? "MEMUAT AUDIO" : isPlaying ? "SEDANG SIAR" : "SIAGA";
 
   return (
-    <div className="relative h-16 sm:h-20 lg:h-24 w-full shrink-0 flex items-center px-3 sm:px-5 lg:px-6 border-t overflow-hidden transition-colors duration-500 border-white/12 bg-gradient-to-r from-[#004175] via-[#003562] to-[#002a4d]">
+    <div data-tour="waveform-monitor" className="relative h-16 sm:h-20 lg:h-24 w-full shrink-0 flex items-center px-3 sm:px-5 lg:px-6 border-t overflow-hidden transition-colors duration-500 border-white/12 bg-gradient-to-r from-[#004175] via-[#003562] to-[#002a4d]">
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(255,255,255,0.16),transparent_58%)]" />
 
       {/* Status */}
